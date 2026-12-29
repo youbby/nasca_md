@@ -31,13 +31,10 @@ def analyze(
         "language": language,
     }
     # Keep document names out of process arguments and sensitive data off disk.
-    executable = Path(sys.executable)
-    if executable.name.lower() == "pythonw.exe":
-        executable = executable.with_name("python.exe")
     report = Report(mode, stage="start")
     try:
         proc = subprocess.run(
-            [str(executable), "-m", "nasca_md.worker"],
+            [sys.executable, str(ROOT / "run.py"), "--worker"],
             cwd=ROOT,
             check=False,
             input=json.dumps(request).encode("utf-8"),

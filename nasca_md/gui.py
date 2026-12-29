@@ -75,6 +75,7 @@ class App:
         self.filename = tk.StringVar(value="DOCX, XLSX, PPTX 또는 PNG, JPG를 선택하세요.")
         self.status = tk.StringVar()
         self.info = doctor()
+        self.has_examples = (ROOT / "examples").is_dir()
         langs = self.info["ocr_languages"]
         if langs and "ko" not in langs:
             self.language.set(langs[0])
@@ -99,9 +100,10 @@ class App:
         selection = ttk.Frame(panel, style="Panel.TFrame")
         selection.pack(fill="x")
         self.choose_btn = ttk.Button(selection, text="파일 선택", command=self.choose)
-        self.choose_btn.pack(side="left")
+        self.choose_btn.pack(side="left", padx=(0, 7 if self.has_examples else 12))
         self.sample_btn = ttk.Button(selection, text="예제 선택", command=lambda: self.choose(True))
-        self.sample_btn.pack(side="left", padx=(7, 12))
+        if self.has_examples:
+            self.sample_btn.pack(side="left", padx=(0, 12))
         self.clear_btn = ttk.Button(selection, text="지우기", command=lambda: self.select(None))
         self.clear_btn.pack(side="right", padx=(12, 0))
         self.file_entry = ttk.Entry(selection, textvariable=self.filename, state="readonly", width=36)
@@ -229,8 +231,12 @@ class App:
         if self.path:
             app = OFFICE.get(self.path.suffix.lower(), "Windows OCR")
             title = f"{app}  ·  파일을 선택했습니다."
-        else:
+        elif self.has_examples:
             title = "‘예제 선택’에서 한글 샘플로 먼저 확인할 수 있습니다."
+        else:
+            title = "‘파일 선택’에서 조회가 허용된 문서나 이미지를 선택하세요."
+        if not self.info["pywin32"] and (not self.path or self.path.suffix.lower() in OFFICE):
+            title += "\n현재 Python에서 Office용 pywin32를 확인할 수 없습니다. ‘환경 정보’를 확인하세요."
         self._set(
             self.diag,
             title + "\n\n"

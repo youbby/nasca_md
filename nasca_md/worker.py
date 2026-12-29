@@ -54,8 +54,8 @@ def process(path: Path, mode: str, approved: bool, formulas: bool, language: str
 
 
 def main() -> None:
-    if sys.stdin.isatty() or sys.stdout.isatty():
-        raise SystemExit("내부 작업 모듈입니다. python -m nasca_md 를 사용하세요.")
+    if not sys.stdin or not sys.stdout or sys.stdin.isatty() or sys.stdout.isatty():
+        raise SystemExit("내부 작업 모듈입니다. run.py를 실행하세요.")
     request = json.loads(sys.stdin.buffer.read())
     request["path"] = Path(request["path"])
     result = process(**request)

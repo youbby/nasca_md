@@ -6,15 +6,16 @@
 
 ## 바로 실행하기
 
-Git 저장소에는 `examples/`의 예제 원본과 변환 결과가 포함되지 않습니다. 저장소를 복제했다면 [설치 안내](#다른-pc에-설치)에 따라 가상환경을 준비하세요. 예제가 필요하면 맑은 고딕 글꼴이 설치된 PC에서 다음 명령으로 원본 4개를 생성합니다.
+사내 Python 실행 도구에서 프로젝트 최상위의 **[run.py](run.py)** 를 선택하고 인자 없이 실행하세요. 가상환경 생성이나 활성화, 배치 파일 실행이 필요 없습니다. 터미널에서는 프로젝트 폴더에서 아래 한 줄로 같은 화면을 엽니다.
 
 ```powershell
-& .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-& .\.venv\Scripts\python.exe .\tools\make_samples.py
+python run.py
 ```
 
-1. [run.cmd](run.cmd)를 더블클릭합니다. 오프라인 배포본은 압축을 푼 후 처음 실행하면 포함된 패키지를 설치합니다.
-2. **예제 선택**에서 `examples/sample.docx`를 선택하고 **조회 점검**을 누릅니다. 이 과정에서도 본문을 메모리에서 읽습니다. 화면과 진단 결과에는 본문 대신 글자 수와 구조가 표시됩니다.
+`run.py` 옆에 `nasca_md/` 폴더를 함께 두세요. 실행 시 패키지를 설치하거나 내려받지 않습니다. 화면에는 Tk가, Office 문서에는 `pywin32`와 해당 데스크톱 Office 앱이 필요합니다. **환경 정보**에서 설치 상태를 확인할 수 있습니다. 다른 PC에서 처음 실행한다면 [패키지 준비](#다른-pc에서-패키지-준비)를 참고하세요.
+
+1. **파일 선택**에서 조회가 허용된 문서나 이미지를 엽니다. 로컬에 `examples/`가 있으면 **예제 선택**도 표시됩니다.
+2. **조회 점검**을 누릅니다. 이 과정에서도 본문을 메모리에서 읽습니다. 화면과 진단 결과에는 본문 대신 글자 수와 구조가 표시됩니다.
 3. 예제처럼 추출과 저장이 승인된 파일은 확인란을 체크한 뒤 **미리보기**를 누릅니다. **추출 원문**에서 텍스트를, **Markdown**에서 변환된 소스를 볼 수 있습니다. 원래 Office 화면을 재현하지는 않습니다.
 4. **Markdown 저장**에서 승인된 폴더와 새 `.md` 파일명을 지정합니다. 다음 단계의 읽기 예제에서는 `sample.docx`의 결과를 `examples/word.md`로 저장합니다. 기존 파일은 덮어쓰지 않습니다. 저장 후 같은 사용자로 다시 읽어 UTF-8 바이트가 일치하는지 확인합니다.
 5. 필요하면 **진단 JSON 저장**을 사용합니다. 확인란을 해제하거나 **지우기**를 누르면 직전 미리보기가 화면에서 사라집니다.
@@ -61,7 +62,7 @@ markdown = read_markdown("examples/word.md")
 | 중단 위치 또는 코드 | 확인할 내용 |
 | --- | --- |
 | `validate` | 지원 확장자, 입력 파일 존재 여부, 새 출력 이름, 승인 확인 |
-| `start` / `connect` / `BUSY` | 가상환경, 데스크톱 Office의 COM 등록, 로그인, 해당 앱의 다른 창 |
+| `start` / `connect` / `BUSY` | 같은 Python으로 작업 프로세스 실행 가능 여부, 패키지, 데스크톱 Office의 COM 등록, 로그인, 해당 앱의 다른 창 |
 | `open` / `check` | 읽기 전용 열기, 보호된 보기, Office 권한 제한, 사내 문서 접근 정책 |
 | `read` / `NO_TEXT` | 텍스트 객체 접근 가능 여부, 이미지로만 이루어진 문서 또는 빈 문서인지 확인 |
 | `ACCESS_DENIED` | 해당 단계에서 접근이 거부됨. 오류 번호만으로 NASCA가 원인인지 확정할 수 없음 |
@@ -92,47 +93,43 @@ Markdown 표는 첫 줄을 헤더로 사용합니다. 복잡한 병합 셀, 서�
 
 PoC는 본문 200만 자, 표 합계 25,000칸, 표 너비 256열, Word 문단 12,000개, 이미지 2,500만 화소를 상한으로 둡니다. Excel은 서식만 있는 셀도 사용 범위에 포함될 수 있습니다. 제한을 넘으면 잘린 결과를 저장하지 않고 중단합니다.
 
-## PowerShell에서 실행
+## 명령줄에서 실행
+
+인자 없이 실행하면 GUI가 열립니다. 파일 경로는 현재 작업 폴더를 기준으로 지정합니다. 아래 예제 파일은 [개발 및 회귀 테스트](#개발-및-회귀-테스트)에서 생성할 수 있습니다.
 
 ```powershell
-Set-Location -LiteralPath 'C:\project\1_company\nasca_md_poc'
-$python = '.\.venv\Scripts\python.exe'
-
-& $python -m nasca_md doctor
-& $python -m nasca_md probe '.\examples\sample.docx' --json
-& $python -m nasca_md probe '.\examples\sample.pptx' --report '.\slides-check.json'
-& $python -m nasca_md convert '.\examples\sample.docx' --approved -o '.\word-test.md'
-& $python -m nasca_md convert '.\examples\sample.xlsx' --approved --formulas -o '.\sheet-test.md'
-& $python -m nasca_md convert '.\examples\sample.png' --approved --lang ko -o '.\ocr-test.md'
+python run.py doctor
+python run.py probe '.\examples\sample.docx' --json
+python run.py probe '.\examples\sample.pptx' --report '.\slides-check.json'
+python run.py convert '.\examples\sample.docx' --approved -o '.\word-test.md'
+python run.py convert '.\examples\sample.xlsx' --approved --formulas -o '.\sheet-test.md'
+python run.py convert '.\examples\sample.png' --approved --lang ko -o '.\ocr-test.md'
 ```
 
 `doctor`는 설치 정보만 확인하며 문서를 열지 않습니다. `probe`와 `convert`는 한 번에 한 파일만 받습니다. `--timeout 240`으로 대기 시간을 초 단위로 지정할 수 있습니다. `--report`는 새 JSON 파일을 만듭니다. 종료 코드는 `0` 성공, `1` 작업 실패, `2` 인자 오류, `3` 별도 진단 파일 저장 실패입니다.
 
-## 다른 PC에 설치
+## 다른 PC에서 패키지 준비
 
-오프라인 배포본은 **Windows x64, CPython 3.14 x64, Tk**용입니다. 데스크톱 Word·Excel·PowerPoint 중 시험할 앱과 기존 사내 인증 환경은 별도로 필요합니다. OCR은 해당 언어의 Windows OCR 구성 요소를 사용합니다.
+사내 Python에 필요한 패키지가 이미 있다면 바로 `run.py`를 실행하세요. 문서 처리 시 시간 제한과 Office 작업 격리를 위해 **같은 Python으로 `run.py --worker`를 실행하는 하위 프로세스**가 필요합니다. 문서 경로는 이 프로세스의 명령줄에 넣지 않습니다.
 
-- 배포 ZIP을 쓰기 가능한 폴더에 풀고 `run.cmd`를 실행하세요. 최초 설치만 따로 하려면 `setup_offline.cmd`를 실행합니다. `wheelhouse` 안의 패키지를 `--no-index`와 `--require-hashes`로 검증해 설치합니다. 기존 개발 PC의 `.venv`는 복사하지 않습니다.
-- 다른 Python 버전이나 사내 패키지 저장소를 쓴다면 호환되는 Windows용 패키지를 준비한 뒤 아래처럼 설치합니다. OCR을 쓰지 않으면 마지막 줄을 생략해도 Office 변환은 동작합니다.
+- **Office 문서**에는 [requirements.txt](requirements.txt)의 `pywin32`가 필요합니다. **이미지 OCR**을 사용할 때만 [requirements-ocr.txt](requirements-ocr.txt)의 추가 패키지와 해당 언어의 Windows OCR 구성 요소가 필요합니다.
+- **사내 관리 환경**에서는 해당 Python 버전에 맞는 패키지를 승인된 경로로 준비하세요. 직접 설치할 수 없다면 담당자에게 위 목록을 전달하세요.
+- **오프라인 준비**는 Windows용 CPython 3.14 x64와 pip, [requirements-offline.txt](requirements-offline.txt)에 맞는 승인된 `wheelhouse/`가 있을 때만 사용합니다. [setup_offline.py](setup_offline.py)를 한 번 실행하면 로컬 휠의 해시를 검증하고 `vendor/cp314-win_amd64/`에 패키지를 둡니다. 시스템 Python의 설치 폴더는 변경하지 않습니다. 이미 준비한 `vendor/`를 같은 환경으로 옮길 때는 `run.py`와 같은 폴더에 두세요.
 
-```powershell
-python -m venv .venv
-& .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-& .\.venv\Scripts\python.exe -m pip install -r requirements-ocr.txt
-```
+Git 저장소에는 `vendor/`, `wheelhouse/`, `examples/`가 포함되지 않습니다. 기존 `run.cmd`와 `setup_offline.cmd`는 각각 같은 이름의 Python 파일을 실행하는 선택 사항입니다.
 
 ## 개발 및 회귀 테스트
 
-기본 테스트는 예제 파일 없이 실행할 수 있습니다. `NASCA_MD_LIVE=1`로 통합 테스트를 실행하려면 [위 표](#사내-검증-순서)의 원본 4개와 내용을 검토한 비교용 Markdown 4개를 표에 적힌 이름으로 `examples/`에 준비하세요.
+기본 테스트는 예제 파일 없이 실행할 수 있습니다. `NASCA_MD_LIVE=1`로 통합 테스트를 실행하려면 [위 표](#사내-검증-순서)의 원본 4개와 내용을 검토한 비교용 Markdown 4개를 표에 적힌 이름으로 `examples/`에 준비하세요. 원본은 `requirements-dev.txt`의 개발 패키지와 맑은 고딕 글꼴을 준비한 뒤 `python tools/make_samples.py`로 생성할 수 있습니다.
 
 ```powershell
-& .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 
 $env:NASCA_MD_LIVE = '1'
-& .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 Remove-Item Env:\NASCA_MD_LIVE
 ```
 
 기본 테스트는 모의 Office 객체와 임시 파일을 사용하며 별도 Python 프로세스의 Markdown 읽기도 검사합니다. `NASCA_MD_LIVE=1`은 추가로 예제만 실제 Office와 한국어 OCR으로 읽고 저장 결과와 원본 보존, GUI의 미리보기·저장·초기화를 확인합니다. Office 언어, 지역 설정, OCR 버전에 따라 예제 출력이 다를 수 있습니다.
 
-소스는 `nasca_md/office.py`에서 Office 수명과 열기 옵션을, `readers.py`에서 형식별 객체 조회를, `markdown.py`에서 변환을, `service.py`에서 작업 격리와 저장 검증을 처리합니다. `tools/make_samples.py`는 누락된 예제 원본을 만드는 개발 도구입니다. 예제를 다시 생성하는 경우에만 `requirements-dev.txt`와 맑은 고딕 글꼴이 필요합니다.
+소스는 `nasca_md/office.py`에서 Office 수명과 열기 옵션을, `readers.py`에서 형식별 객체 조회를, `markdown.py`에서 변환을, `service.py`에서 작업 격리와 저장 검증을 처리합니다.

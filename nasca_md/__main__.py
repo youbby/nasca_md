@@ -1,4 +1,4 @@
-"""Usage: python -m nasca_md [gui | doctor | probe FILE | convert FILE -o OUT --approved]."""
+"""Usage: python run.py [gui | doctor | probe FILE | convert FILE -o OUT --approved]."""
 
 from __future__ import annotations
 
@@ -20,9 +20,7 @@ from .service import (
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog="nasca_md", description="승인된 Office 문서와 이미지의 Markdown 변환 가능성 점검"
-    )
+    p = argparse.ArgumentParser(description="승인된 Office 문서와 이미지의 Markdown 변환 가능성 점검")
     commands = p.add_subparsers(dest="command")
     commands.add_parser("gui", help="파일 선택 화면 열기")
     env = commands.add_parser("doctor", help="설치 정보 확인")
@@ -74,7 +72,13 @@ def run(args: argparse.Namespace) -> Report:
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     if args.command in (None, "gui"):
-        from .gui import launch
+        try:
+            from .gui import launch
+        except ImportError as exc:
+            if exc.name not in {"tkinter", "_tkinter"}:
+                raise
+            print("화면을 열려면 Tk(tkinter)가 포함된 Python이 필요합니다.", file=sys.stderr)
+            return 1
 
         launch()
         return 0

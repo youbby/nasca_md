@@ -23,7 +23,7 @@ STAGES = {
 }
 HINTS = {
     "validate": "파일 경로와 형식을 확인하세요.",
-    "start": "가상환경과 설치 패키지를 확인하세요.",
+    "start": "사용 중인 Python과 설치 패키지를 확인하세요.",
     "connect": "데스크톱 Office 설치와 로그인 상태를 확인하세요.",
     "open": "읽기 전용으로 열 수 없습니다. Office 알림, 파일 상태, 사내 권한을 확인하세요.",
     "check": "보호 상태 확인에 실패했습니다. 보안 담당자에게 확인하세요.",
@@ -98,7 +98,12 @@ class Report:
             self.message = "접근이 거부되었습니다. 파일 권한과 사내 정책을 확인하세요."
         elif isinstance(exc, ImportError):
             self.code = "MISSING_DEPENDENCY"
-            self.message = "필요한 패키지가 없습니다. README의 설치 절차를 확인하세요."
+            dependency = "필요한 패키지"
+            if self.engine in OFFICE.values():
+                dependency = "Office용 pywin32"
+            elif self.engine == "Windows OCR":
+                dependency = "OCR용 winrt 패키지"
+            self.message = f"현재 Python에서 {dependency}를 불러올 수 없습니다. README의 설치 안내를 확인하세요."
         else:
             self.code, self.message = "FAILED", HINTS[self.stage]
 
