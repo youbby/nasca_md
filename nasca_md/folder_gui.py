@@ -28,9 +28,10 @@ def _file_version(size: int, modified: int) -> str:
 
 
 class FolderPanel(ttk.Frame):
-    def __init__(self, parent, info: dict, on_busy):
+    def __init__(self, parent, info: dict, on_busy, on_view=None):
         super().__init__(parent, padding=(0, 10, 0, 0))
         self.on_busy = on_busy
+        self.on_view = on_view
         self.folder: Path | None = None
         self.docs: list[Document] = []
         self.selected: set[Document] = set()
@@ -95,7 +96,7 @@ class FolderPanel(ttk.Frame):
         cols = (
             ("mark", "선택", 56, False), ("name", "파일 경로 · 하위 폴더 포함", 310, True),
             ("size", "용량", 82, False), ("stage", "상태", 114, False),
-            ("detail", "저장 파일 / 안내", 270, True),
+            ("detail", "저장 파일 열기 / 안내", 270, True),
         )
         self.tree = ttk.Treeview(
             box, columns=[c[0] for c in cols], show="headings", selectmode="none", height=7,
@@ -170,7 +171,16 @@ class FolderPanel(ttk.Frame):
     def _show_path(self, event):
         iid = self.tree.identify_row(event.y)
         text = str(self.docs[int(iid)].path.relative_to(self.folder)) if iid else self.hint
+        view = iid and self.tree.identify_column(event.x) == "#5" and self._target(self.docs[int(iid)])
+        self.tree.configure(cursor="hand2" if view and not self.busy else "")
         self.note.configure(text=text)
+
+    def _target(self, doc):
+        if result := self.outcomes.get(doc):
+            return result.target if result.report.ok else None
+        if (previous := self.history.records.get(doc)) and previous.state != "missing":
+            return previous.target
+        return None
 
     def _click(self, event):
         if self.busy or self.tree.identify_region(event.x, event.y) != "cell":
@@ -180,7 +190,10 @@ class FolderPanel(ttk.Frame):
             self.tree.focus_set()
             self.tree.focus(iid)
             doc = self.docs[int(iid)]
-            if self.tree.identify_column(event.x) in ("#4", "#5") and (
+            column = self.tree.identify_column(event.x)
+            if column == "#5" and self.on_view and (target := self._target(doc)):
+                self.on_view(target)
+            elif column in ("#4", "#5") and (
                 doc in self.outcomes or doc in self.history.records
             ):
                 self._details()
@@ -512,7 +525,7 @@ class FolderPanel(ttk.Frame):
                     text += f"   ·   미처리 {self.total - self.done}개"
                 if self.history.warning or any(HISTORY_WARNING in r.report.warnings for r in results):
                     text += "   ·   이력 저장 상태를 확인하세요."
-                self.status.set(text + "      상태를 클릭하면 상세 결과가 열립니다.")
+                self.status.set(text + "      상태는 상세 결과, 저장 파일은 MD 뷰어로 열립니다.")
             elif kind == "error":
                 self.status.set(data[0])
                 self.empty.configure(text=data[0])

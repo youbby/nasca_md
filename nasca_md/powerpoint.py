@@ -141,7 +141,7 @@ def read_powerpoint(doc, out: Builder, layout_dir: Path | None = None, language:
             shape = slide.Shapes.Title
             title_id = shape.Id
             if shape.Visible and shape.HasTextFrame and shape.TextFrame.HasText:
-                title = clean(shape.TextFrame.TextRange.Text)
+                title = clean(shape.TextFrame.TextRange.Text, decode=False)
 
         items = list(_items(slide.Shapes, out, width, height, title_id))
         items = _group_tables(items, width, height)

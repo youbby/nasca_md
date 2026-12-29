@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from nasca_md.service import ROOT, analyze, report_json, save_markdown
@@ -99,6 +100,19 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(target.read_text("utf-8"), (EXAMPLES / "word.md").read_text("utf-8"))
             self.assertFalse(panel.approved.get())
             self.assertEqual(app.modes.tab(1, "state"), "normal")
+            with (
+                patch.object(panel.tree, "identify_region", return_value="cell"),
+                patch.object(panel.tree, "identify_row", return_value="1"),
+                patch.object(panel.tree, "identify_column", return_value="#5"),
+            ):
+                panel._click(SimpleNamespace(x=0, y=0))
+            self.wait_for_viewer(root, app.viewer)
+            self.assertTrue(app._viewing())
+            self.assertEqual(app.viewer.path, target)
+            self.assertIn("문서 변환 테스트", app.viewer.text.get("1.0", "end"))
+            self.assertEqual(set(app.viewer.paths.values()), {target})
+            self.assertEqual(panel.selected, {panel.docs[1]})
+            app.modes.select(panel)
             panel.reload_btn.invoke()
             wait_for_idle()
             self.assertEqual(len(panel.docs), 2)
@@ -184,6 +198,11 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("=SUM", details)
             self.assertNotIn("sample.xlsx", details)
             self.assertIn("write", json.loads(details)["completed"])
+            app.view_btn.invoke()
+            self.wait_for_viewer(root, app.viewer)
+            self.assertEqual(app.viewer.path, target)
+            self.assertIn("=SUM(B2:B3)", app.viewer.text.get("1.0", "end"))
+            app.modes.select(1)
         app.confirm.invoke()
         self.assertEqual(app.md.get("1.0", "end-1c"), "")
         self.assertEqual(app.raw.get("1.0", "end-1c"), "")
@@ -191,3 +210,12 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("disabled", app.save_btn.state())
         app.clear_btn.invoke()
         self.assertIsNone(app.path)
+
+    def wait_for_viewer(self, root, viewer):
+        root.update()
+        limit = time.monotonic() + 10
+        while viewer.jobs and time.monotonic() < limit:
+            root.update()
+            time.sleep(0.01)
+        root.update()
+        self.assertFalse(viewer.jobs)

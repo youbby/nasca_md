@@ -15,9 +15,34 @@ from nasca_md.worker import process
 
 
 class MarkdownTests(unittest.TestCase):
+    def test_clean_controls_and_decode_references_without_changing_identifiers(self):
+        self.assertEqual(clean("  R&amp;D  &#160;A_01\u200b  2~8℃  10% ± 2%"), "R&D A_01 2~8℃ 10% ± 2%")
+        self.assertEqual(clean("\ufeff시험&#xB7;항목&nbsp;&#xA0;1\u00ad\x07"), "시험·항목 1")
+        self.assertEqual(clean("자료_x000D__x000A_다음&#11;끝"), "자료\n다음\n끝")
+        self.assertEqual(clean("&#x1f4dd; &#xD800; &#99999999; &notreal;"), "📝 &#xD800; &#99999999; &notreal;")
+        self.assertEqual(clean("A&amp;#160;B &amp;lt; 30"), "A B < 30")
+        self.assertEqual(clean("=IF(1, \"A  B\", \"C\")"), '=IF(1, "A  B", "C")')
+        self.assertEqual(clean(r"C:\work\A_01\x00"), r"C:\work\A_01\x00")
+        self.assertEqual(clean("모델_x0041_ 👩\u200d💻"), "모델_x0041_ 👩\u200d💻")
+
+    def test_normalize_before_counting_and_escape_only_for_the_destination(self):
+        out = Builder(Report("convert"), True)
+        out.text("R&amp;D   A_01 2~8℃ | 3 &lt; 5\v단위 ±0.02 mm")
+        out.table([["구분", "범위"], ["R&amp;D", "2~8℃ | A_01\n두 번째 줄"]])
+        md, plain = out.render()
+        self.assertIn("R&D A_01 2~8℃ | 3 < 5\n단위 ±0.02 mm", md)
+        self.assertIn(r"| R&D | 2~8℃ \| A_01<br>두 번째 줄 |", md)
+        self.assertIn("2~8℃ | A_01\n두 번째 줄", plain)
+        self.assertNotIn("&amp;", md)
+        self.assertNotIn("<img", escape(clean("&lt;img src=x onerror=x&gt;")))
+        out = Builder(Report("probe"), False)
+        out.text("고객&#160;  자료\u200b")
+        self.assertEqual(out.report.counts["characters"], len("고객 자료"))
+
     def test_literal_content(self):
         self.assertEqual(clean("가\v나\r\x07"), "가\n나")
-        self.assertEqual(escape("A|B\nx"), r"A\|B<br>x")
+        self.assertEqual(escape("A|B\nx"), "A|B\nx")
+        self.assertEqual(escape("A|B\nx", cell=True), r"A\|B<br>x")
         self.assertEqual(escape("# 제목"), r"\# 제목")
         self.assertEqual(escape("1. 테스트"), r"1\. 테스트")
         self.assertEqual(escape("=SUM(A1:A3)"), "=SUM(A1:A3)")

@@ -19,7 +19,8 @@ from .model import Stop
 def _word_text(rng) -> str:
     rng.TextRetrievalMode.IncludeHiddenText = False
     rng.TextRetrievalMode.IncludeFieldCodes = False
-    return clean(rng.Text)
+    # Word range offsets stay in Office coordinates. Decode references once in Builder.
+    return clean(rng.Text, decode=False)
 
 
 def _word_grid(rows: dict[int, dict[int, tuple[float, object]]]) -> list[list[object]]:
@@ -208,7 +209,7 @@ def _sheet_rows(sheet, out: Builder, formulas: bool) -> list[list[str]]:
             seen += 1
             check_size(seen, size)
             # Use formatted text so dates, percentages and leading zeroes survive.
-            value = clean(cell.Text)
+            value = clean(cell.Text, decode=False)
             if value and not value.strip("#"):
                 out.report.warn("Excel에서 열 너비가 좁은 셀은 #으로 표시될 수 있습니다.")
             if formulas and value and cell.HasFormula:

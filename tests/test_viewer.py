@@ -1,0 +1,305 @@
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+from nasca_md.markdown import Builder, NestedCell, escape
+from nasca_md.md_view import (
+    Paragraph,
+    Table,
+    literal,
+    output_files,
+    parse,
+    read_source,
+    table_lines,
+)
+from nasca_md.model import Report, Stop
+
+
+class OutputNavigationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.root = self.base / "output"
+
+    def make(self, name, content=b"# text"):
+        file = self.root / name
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_bytes(content)
+        return file
+
+    def test_list_relative_directories_without_opening_contents_or_links(self):
+        self.assertEqual(output_files(self.root), ([], 0))
+        expected = [self.make(name) for name in ("동부/영업/비교.md", "서부/영업/비교.md", "결과.MD")]
+        for name in ("a.docx", ".slide-tmp/메모.md", "확인.md.txt", "~$임시.md", "바로가기/기밀.md"):
+            self.make(name)
+        with (
+            patch("nasca_md.md_view.is_link", side_effect=lambda p: p.name == "바로가기"),
+            patch.object(Path, "open", side_effect=AssertionError("opened contents while browsing")),
+        ):
+            files, skipped = output_files(self.root)
+        self.assertEqual(files, expected)
+        self.assertEqual(skipped, 0)
+
+    def test_utf8_read_only_and_recheck_navigation_root(self):
+        data = b"\xef\xbb\xbf" + "# 제목\r\n\r\n정상 본문".encode()
+        file = self.make("부서/공유.md", data)
+        self.assertEqual(read_source(file, self.root), "# 제목\n\n정상 본문")
+        self.assertEqual(file.read_bytes(), data)
+        with patch("nasca_md.md_view.is_link", side_effect=lambda p: p.name == "부서"), self.assertRaises(Stop):
+            read_source(file, self.root)
+        outside = self.base / "외부.md"
+        outside.write_text("# 외부", encoding="utf-8")
+        self.assertEqual(read_source(outside), "# 외부")
+        for path in (outside, self.root / ".." / "외부.md"):
+            with self.assertRaises(Stop):
+                read_source(path, self.root)
+
+    def test_invalid_missing_or_large_file(self):
+        for file, code in [
+            (self.make("empty.md", b" "), "EMPTY"),
+            (self.make("binary.md", b"text\x00"), "BINARY"),
+            (self.make("wrong.txt"), "NOT_MARKDOWN"),
+            (self.root / "missing.md", "NOT_FOUND"),
+        ]:
+            with self.subTest(code=code), self.assertRaises(Stop) as exc:
+                read_source(file)
+            self.assertEqual(exc.exception.code, code)
+        with self.assertRaises(UnicodeDecodeError):
+            read_source(self.make("encoding.md", b"\xff"))
+        with patch("nasca_md.md_view.MAX_VIEW_BYTES", 4), self.assertRaises(Stop):
+            read_source(self.make("big.md"))
+
+
+class ViewerTextTests(unittest.TestCase):
+    def test_paths_and_identifiers_roundtrip_as_text_and_table_cells(self):
+        for value in (r"C:\data\_folder_\설계.md", r"\\서버\공유\A_01", r"A\|B", "2~8℃", "1. R&D < 5%"):
+            with self.subTest(value=value):
+                self.assertEqual(literal(escape(value)), value)
+                table = parse("| 항목 | 값 |\n| --- | --- |\n| 위치 | " + escape(value, cell=True) + " |")[0]
+                self.assertEqual(table.rows[1], [["위치"], [value]])
+
+    def test_old_markdown_and_slide_sections(self):
+        source = (
+            "# 슬라이드 2 · 시험\n\n## 왼쪽\n- R&amp;D A\\_01 · 2\\~8℃\n"
+            "## 오른쪽\n적용&amp;#160;기준<br>3 &lt; 4\n\n## 공통\n확인"
+        )
+        result = parse(source)
+        self.assertEqual([b.text for b in result if b.kind == "h2"], ["왼쪽", "오른쪽", "공통"])
+        self.assertEqual(literal(result[2].text), "•  R&D A_01 · 2~8℃")
+        self.assertEqual(literal(result[4].text), "적용 기준\n3 < 4")
+
+    def test_tables_with_escaped_pipes_and_breaks(self):
+        md = "| 항목 | 값 |\n| :--- | ---: |\n| 기존 | A\\|B<br />다음 |\n| C | 21 |"
+        self.assertEqual(
+            parse(md),
+            [Table([[["항목"], ["값"]], [["기존"], ["A|B\n다음"]], [["C"], ["21"]]])],
+        )
+        self.assertEqual(parse("a | b\n---|---\n1 | 2")[0].rows[-1], [["1"], ["2"]])
+        self.assertIsInstance(parse("A | B\n값 | 다른 값")[0], Paragraph)
+
+    def test_nested_html_becomes_searchable_text_with_stable_columns(self):
+        out = Builder(Report("preview"), True)
+        part = NestedCell(["앞", [["조건", "판정"], ["2~8℃", NestedCell(["습도", [["50% 이하"]]])]], "뒤"])
+        out.table([["분류", "내용", "확인"], ["R&D", part, "완료"]])
+        md, _ = out.render()
+        table = parse(md)[0]
+        inside = table.rows[1][1]
+        self.assertEqual(inside[0], "앞")
+        self.assertEqual(inside[1].rows[1][1][1].rows[0][0], ["50% 이하"])
+        self.assertEqual(inside[2], "뒤")
+        _, lines = table_lines(table, lambda s: len(s) * 14)
+        text = [s for _, line in lines for _, s, _ in line]
+        self.assertEqual(text.count("50% 이하"), 1)
+        self.assertLess(text.index("앞"), text.index("50% 이하"))
+        self.assertLess(text.index("50% 이하"), text.index("뒤"))
+        self.assertIn("R&D", text)
+        self.assertEqual(lines[0][1][-1][0], lines[1][1][-1][0])
+        self.assertNotIn("<table>", "".join(text))
+
+    def test_markdown_styles_and_inert_urls(self):
+        self.assertEqual(literal("**중요**와 *강조*, `A_B`"), "중요와 강조, A_B")
+        with patch("socket.create_connection", side_effect=AssertionError("network")):
+            self.assertEqual(literal("[문서](https://invalid.test/a)"), "문서")
+            self.assertEqual(literal("![도면](file:///test.png)"), "[그림] 도면")
+            self.assertEqual(literal(r"\[문서\](a)"), "[문서](a)")
+            code = parse("```py\n# keep\n1 * 2\n```")[0]
+            self.assertEqual(code, Paragraph("pre", "# keep\n1 * 2"))
+            raw = '<table><tr><td><script>alert(1)</script></td></tr></table>'
+            self.assertEqual(parse(raw), [Paragraph("pre", raw)])
+
+    def test_over_limit_falls_back_to_source(self):
+        with patch("nasca_md.md_view.MAX_VIEW_LINES", 1), self.assertRaises(Stop):
+            parse("a\nb\nc")
+        self.assertIsInstance(parse("<table>\n<tr><td>incomplete")[0], Paragraph)
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows Tk desktop")
+class ViewerTabTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import tkinter as tk
+        except ImportError:
+            self.skipTest("Tk is unavailable")
+        from nasca_md.gui import App
+
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.addCleanup(self.root.destroy)
+        self.errors = []
+        self.root.report_callback_exception = lambda *exc: self.errors.append(str(exc[1]))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        history = patch("nasca_md.history._history_dir", return_value=self.base / "history")
+        history.start()
+        self.addCleanup(history.stop)
+        self.app = App(self.root)
+        self.panel = self.app.folder_panel
+        self.viewer = self.app.viewer
+
+    def wait_idle(self):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            self.root.update()
+            if not self.panel.busy and not self.viewer.jobs:
+                break
+            time.sleep(0.01)
+        self.assertFalse(self.errors)
+        self.assertFalse(self.panel.busy)
+        self.assertFalse(self.viewer.jobs)
+
+    def visit(self, folder):
+        self.app.modes.select(self.panel)
+        self.panel.load_folder(folder)
+        self.wait_idle()
+        self.app.modes.select(self.viewer)
+        self.wait_idle()
+        self.assertEqual(self.viewer.output, folder / "output")
+
+    def test_follow_output_search_and_change_input_without_writing(self):
+        view = self.viewer
+        first = self.base / "프로젝트"
+        a = first / "output/본사/영업/기준.md"
+        b = first / "output/지사/영업/기준.md"
+        for path in (a, b):
+            path.parent.mkdir(parents=True)
+        source = "# 온도\n\nR&amp;D · 2~8℃\n\n| 항목 | 기준 |\n| --- | --- |\n| 온도 | 확인 |"
+        a.write_bytes(source.encode())
+        b.write_bytes(b"# B")
+        self.visit(first)
+        self.assertEqual(set(view.paths.values()), {a, b})
+        self.assertIsNone(view.path)
+        view.tree.selection_set(view.nodes[a])
+        self.wait_idle()
+        self.assertEqual(view.path, a)
+        self.assertEqual(view.title.get(), str(a.relative_to(view.output)))
+        self.assertEqual(str(view.text["state"]), "disabled")
+        self.assertIn("R&D · 2~8℃", view.text.get("1.0", "end"))
+        view.query.set("온도")
+        view.next_btn.invoke()
+        start = view.text.tag_ranges("match")
+        self.assertTrue(start)
+        view.next_btn.invoke()
+        self.assertNotEqual(start, view.text.tag_ranges("match"))
+        view.prev_btn.invoke()
+        self.assertEqual(start, view.text.tag_ranges("match"))
+        view.plus.invoke()
+        self.assertEqual(view.text.size, 12)
+        view.raw_btn.invoke()
+        self.assertEqual(view.text.get("1.0", "end-1c"), source)
+        view.view_btn.invoke()
+        view.tree.selection_set(view.nodes[b])
+        self.wait_idle()
+        self.assertEqual(view.path, b)
+        self.assertEqual(view.text.get("1.0", "end").strip(), "B")
+        self.assertEqual(a.read_bytes(), source.encode())
+        second = self.base / "다른 폴더"
+        second.mkdir()
+        self.visit(second)
+        self.assertFalse(view.paths)
+        self.assertFalse(view.source)
+        self.assertIsNone(view.path)
+        self.assertFalse((second / "output").exists())
+
+    def test_refresh_after_external_changes_and_invalid_file(self):
+        view = self.viewer
+        self.visit(self.base)
+        view.output.mkdir()
+        path = view.output / "현황.MD"
+        path.write_bytes(b"\xff")
+        view.refresh_btn.invoke()
+        self.wait_idle()
+        view.tree.selection_set(view.nodes[path])
+        self.wait_idle()
+        self.assertIn("UTF-8", view.status.get())
+        self.assertIsNone(view.path)
+        path.write_bytes(b"### Fixed")
+        view.tree.selection_set(view.nodes[path])
+        self.wait_idle()
+        self.assertEqual(view.path, path)
+        path.write_bytes(b"# Updated")
+        view.refresh_btn.invoke()
+        self.wait_idle()
+        self.assertEqual(view.text.get("1.0", "end").strip(), "Updated")
+        self.app.modes.select(self.panel)
+        self.root.update()
+        path.unlink()
+        self.app.modes.select(view)
+        self.wait_idle()
+        self.assertFalse(view.source)
+        self.assertFalse(view.paths)
+
+    def test_slow_previous_document_cannot_replace_new_selection(self):
+        view = self.viewer
+        started, release, done = Event(), Event(), Event()
+        first = self.base / "first.md"
+        second = self.base / "second.md"
+
+        def delayed(path, root):
+            if path == first:
+                started.set()
+                release.wait(5)
+                done.set()
+                return "previous"
+            return "latest"
+
+        with patch("nasca_md.viewer.read_source", side_effect=delayed):
+            try:
+                view.open_file(first)
+                self.assertTrue(started.wait(2))
+                view.open_file(second)
+                self.wait_idle()
+            finally:
+                release.set()
+            self.assertTrue(done.wait(2))
+            self.wait_idle()
+        self.assertEqual(view.path, second)
+        self.assertEqual(view.source, "latest")
+        view.close_btn.invoke()
+        self.assertFalse(view.source)
+        self.assertEqual(view.text.get("1.0", "end-1c"), "")
+
+    def test_chunked_list_respects_collapsed_folders_and_cancels_on_input_change(self):
+        view = self.viewer
+        view.attach(self.base / "output")
+        group = view.output / "설계"
+        files = [group / f"문서{i:04d}.md" for i in range(500)]
+        view._show_tree((files, 0), "")
+        self.assertIn("tree", view.jobs)
+        self.wait_idle()
+        self.assertEqual(set(view.paths.values()), set(files))
+        view.tree.item(view.nodes[group], open=False)
+        view._show_tree((files[:-1], 0), "")
+        self.wait_idle()
+        self.assertFalse(view.tree.item(view.nodes[group], "open"))
+        view._show_tree((files, 0), "")
+        view.attach(self.base / "다른 폴더/output")
+        view.refresh()
+        self.wait_idle()
+        self.assertFalse(view.paths)
+        self.assertFalse(view.nodes)

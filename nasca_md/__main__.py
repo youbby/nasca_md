@@ -22,7 +22,7 @@ from .service import (
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="승인된 Office 문서와 이미지의 Markdown 변환 가능성 점검")
     commands = p.add_subparsers(dest="command")
-    commands.add_parser("gui", help="폴더 변환과 개별 파일 점검 화면 열기")
+    commands.add_parser("gui", help="폴더 변환, 개별 파일 점검, MD 뷰어 탭 열기")
     env = commands.add_parser("doctor", help="설치 정보 확인")
     env.add_argument("--json", action="store_true", help="JSON으로 출력")
     for name, description in (

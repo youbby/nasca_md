@@ -12,6 +12,7 @@ from .diagnostics import doctor, environment_text, summary
 from .folder_gui import FolderPanel
 from .model import IMAGES, OFFICE, Report, Result, Stop
 from .service import ROOT, analyze, save_markdown, save_report
+from .viewer import MarkdownViewer
 
 BG, PAPER, INK, MUTED, TEAL = "#eef3f5", "#ffffff", "#162f3c", "#506574", "#006e65"
 FONT = "맑은 고딕"
@@ -75,6 +76,7 @@ class App:
         self.root = root
         self.busy = False
         self.path: Path | None = None
+        self.saved_path: Path | None = None
         self.result: Result | None = None
         self.report: Report | None = None
         self.messages: queue.SimpleQueue[Result] = queue.SimpleQueue()
@@ -106,10 +108,14 @@ class App:
 
         self.modes = ttk.Notebook(shell)
         self.modes.pack(fill="both", expand=True)
-        self.folder_panel = FolderPanel(self.modes, self.info, self._folder_busy)
+        self.folder_panel = FolderPanel(self.modes, self.info, self._folder_busy, self.open_result)
         frame = ttk.Frame(self.modes, padding=(0, 10, 0, 0))
+        self.viewer = MarkdownViewer(self.modes, ROOT / "output", FONT)
         self.modes.add(self.folder_panel, text="폴더 변환")
         self.modes.add(frame, text="개별 파일 점검")
+        self.modes.add(self.viewer, text="MD 뷰어")
+        self.modes.bind("<<NotebookTabChanged>>", self._change_mode)
+        root.bind("<Control-f>", lambda e: self.viewer.focus_search() if self._viewing() else None)
 
         panel = ttk.Frame(frame, style="Panel.TFrame", padding=(16, 13))
         panel.pack(fill="x")
@@ -150,8 +156,9 @@ class App:
         )
         self.preview_btn = ttk.Button(actions, text="미리보기", command=lambda: self.start("preview"))
         self.save_btn = ttk.Button(actions, text="Markdown 저장", command=self.save)
+        self.view_btn = ttk.Button(actions, text="저장본 보기", command=lambda: self.open_result(self.saved_path, False))
         self.report_btn = ttk.Button(actions, text="진단 JSON 저장", command=self.export_report)
-        for button in (self.probe_btn, self.preview_btn, self.save_btn):
+        for button in (self.probe_btn, self.preview_btn, self.save_btn, self.view_btn):
             button.pack(side="left", padx=(0, 8))
         self.report_btn.pack(side="right")
         self.progress = ttk.Progressbar(frame, mode="indeterminate")
@@ -173,6 +180,21 @@ class App:
 
     def _folder_busy(self, busy: bool) -> None:
         self.modes.tab(1, state="disabled" if busy else "normal")
+        self.modes.tab(self.viewer, state="disabled" if busy else "normal")
+        if not busy and self.folder_panel.folder:
+            self.viewer.attach(self.folder_panel.folder / "output")
+
+    def _viewing(self):
+        return self.modes.select() == str(self.viewer)
+
+    def _change_mode(self, _event):
+        if self._viewing():
+            self.viewer.refresh()
+
+    def open_result(self, path: Path | None, linked: bool = True):
+        if path and not self.busy and not self.folder_panel.busy:
+            self.modes.select(self.viewer)
+            self.viewer.open_file(path, linked=linked)
 
     def _tab(self, name: str, code: bool = False) -> tk.Text:
         container = ttk.Frame(self.tabs, style="Panel.TFrame")
@@ -244,6 +266,7 @@ class App:
 
     def reset_result(self) -> None:
         self.result = self.report = None
+        self.saved_path = None
         self.tabs.select(0)
         self._set(self.raw, "")
         self._set(self.md, "")
@@ -269,6 +292,7 @@ class App:
 
     def refresh(self) -> None:
         self.modes.tab(0, state="disabled" if self.busy else "normal")
+        self.modes.tab(self.viewer, state="disabled" if self.busy else "normal")
         ready = self.path is not None and not self.busy
         allowed = ready and self.approved.get()
         for control, enabled in (
@@ -281,6 +305,7 @@ class App:
             (self.probe_btn, ready),
             (self.preview_btn, allowed),
             (self.save_btn, allowed and self.result and self.result.markdown),
+            (self.view_btn, allowed and self.saved_path),
             (self.report_btn, self.report and not self.busy),
         ):
             control.state(["!disabled"] if enabled else ["disabled"])
@@ -350,7 +375,9 @@ class App:
             confirmoverwrite=False,
         )
         if path:
-            self.show_report(save_markdown(self.result, Path(path)))
+            report = save_markdown(self.result, Path(path))
+            self.saved_path = Path(path) if report.ok else None
+            self.show_report(report)
 
     def export_report(self) -> None:
         if not self.report:

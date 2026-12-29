@@ -14,27 +14,62 @@ MAX_BLOCKS = 12_000
 MAX_COLUMNS = 256
 MAX_TABLE_DEPTH = 16
 
-_CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
-_SPECIAL = re.compile(r"([\\`*_\[\]|~])")
-_PREFIX = re.compile(r"^(#|[+\-](?=\s|$)|-(?=--+$)|=(?==*$)|\d{1,9}[.)](?=\s))")
+_CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f\u00ad\u200b\u2060\ufeff]")
+_SPACES = re.compile(r"[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+")
+_REFERENCE = re.compile(r"&(?:#[0-9]{1,8}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});")
+_OFFICE_CONTROL = re.compile(r"_x(00(?:[01][0-9a-f]|7f))_", re.IGNORECASE)
+_SPECIAL = re.compile(r"([`*\[\]]|\\(?=[^\w\s]|_|$)|(?<![^\W_])_|_(?![^\W_])|~(?=~)|(?<=~)~)")
+_PREFIX = re.compile(r"^(#|>|[+\-](?=\s|$)|-(?=--+$)|=(?==*$)|\d{1,9}[.)](?=\s))")
 
 
-def clean(value: object) -> str:
+def _decode_reference(match: re.Match) -> str:
+    token = match[0][1:-1]
+    if token.startswith("#"):
+        number = token[1:]
+        code = int(number[1:], 16) if number.startswith(("x", "X")) else int(number)
+        if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF:
+            return chr(code)
+        return match[0]
+    return html.entities.html5.get(token + ";", match[0])
+
+
+def decode_references(text: str) -> str:
+    """Only complete, recognized entities. Leave ordinary ampersands and identifiers alone."""
+    if "&" not in text:
+        return text
+    # A previous conversion may have escaped the ampersand of a reference.
+    if "&amp;" in text:
+        text = re.sub(r"&amp;(?=#(?:[0-9]{1,8}|[xX][0-9a-fA-F]{1,6});|[a-zA-Z][a-zA-Z0-9]{1,31};)", "&", text)
+    return _REFERENCE.sub(_decode_reference, text)
+
+
+def clean(value: object, *, decode: bool = True) -> str:
     if value is None:
         return ""
-    text = str(value).replace("\r\n", "\n")
-    text = re.sub(r"[\r\v\f]", "\n", text)
-    return _CONTROL.sub("", text).strip()
+    text = str(value)
+    if decode:
+        text = decode_references(text)
+        text = _OFFICE_CONTROL.sub(lambda m: chr(int(m[1], 16)), text)
+    text = re.sub(r"[\r\v\f\u2028\u2029]", "\n", text.replace("\r\n", "\n"))
+    text = _CONTROL.sub("", text).strip()
+    # A formula can intentionally contain repeated spaces inside a string literal.
+    return "\n".join(
+        line.strip() if line.lstrip().startswith("=") else _SPACES.sub(" ", line).strip()
+        for line in text.split("\n")
+    )
 
 
-def escape(text: str) -> str:
-    """Keep document text literal, including Markdown links and HTML."""
+def escape(text: str, *, cell: bool = False, continuation: str = "") -> str:
+    """Protect Markdown syntax without changing ordinary comparisons, IDs or ranges."""
     lines = []
     for line in text.split("\n"):
-        line = _SPECIAL.sub(r"\\\1", html.escape(line.strip(), quote=False))
+        line = re.sub(r"<(?=[A-Za-z/!?])", "&lt;", line.strip())
+        line = _SPECIAL.sub(r"\\\1", line)
+        if cell:
+            line = line.replace("|", r"\|")
         line = _PREFIX.sub(lambda m: m[0][:-1] + "\\" + m[0][-1], line)
         lines.append(line)
-    return "<br>".join(lines)
+    return ("<br>" if cell else "\n" + continuation).join(lines)
 
 
 def check_size(size: int, limit: int) -> None:
@@ -156,13 +191,13 @@ class Builder:
         last = ""
         for kind, prefix, block in self._blocks:
             if isinstance(block, str):
-                md = prefix + escape(block)
+                md = prefix + escape(block, continuation=" " * len(prefix) if kind == "list" else "")
                 raw = block
             else:
                 if any(isinstance(cell, NestedCell) for row in block for cell in row):
                     md = _html_table(block)
                 else:
-                    rows = ["| " + " | ".join(map(escape, row)) + " |" for row in block]
+                    rows = ["| " + " | ".join(escape(value, cell=True) for value in row) + " |" for row in block]
                     rows.insert(1, "| " + " | ".join(["---"] * len(block[0])) + " |")
                     md = "\n".join(rows)
                 raw = _plain_table(block)
