@@ -6,7 +6,9 @@ __pycache__/
 wheelhouse/
 /vendor/
 /llm/
+/models/
 *.gguf
+*.zip
 dist/
 output/
 /examples/

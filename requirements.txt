@@ -61,3 +61,21 @@ winrt-Windows.Storage==4!10.0.28000.3231 ; sys_platform == "win32" and python_ve
     --hash=sha256:436062b02231648c3a28d4f04aaffa90b992d95004be56db256d3c3f4658aa93
 winrt-Windows.Storage.Streams==4!10.0.28000.3231 ; sys_platform == "win32" and python_version >= "3.11" \
     --hash=sha256:b6ac387a83520ee3c4f27ee728612c108751fcbeaa1af7cddc75e786ec8fe7c3
+
+# Local Qwen GGUF inference. Use the official llama-cpp-python CPU wheel index when preparing wheelhouse.
+llama-cpp-python==0.3.36 ; sys_platform == "win32" and platform_machine == "AMD64" and python_version >= "3.11" and python_version < "3.15" \
+    --hash=sha256:ae5e88a2cf464e5a2dde7c8898c2d5c71cc24d03cac6396bf7509456bde0b9fb
+numpy==2.4.6 ; sys_platform == "win32" and platform_machine == "AMD64" and python_version >= "3.11" and python_version < "3.15" \
+    --hash=sha256:1e254a00cdf42b1e4d5b3d68d33af63268d41340d8885df2ab6470f2e1500147 \
+    --hash=sha256:d8e8286dd7cea7895157318d1b91cdacac64c479f3cbc8dce548331728484751 \
+    --hash=sha256:c4fc99836233ea196540b17ab0983aff60ed07941751930f5f4d05bc3b3b7359 \
+    --hash=sha256:b507f5c4c1d508876d1819b6bf9a49d365b96320b5d4993426b33a23ca4b8261
+diskcache==5.6.4 ; sys_platform == "win32" and platform_machine == "AMD64" and python_version >= "3.11" and python_version < "3.15" \
+    --hash=sha256:b7e1a5b62f7a3846abce2e809251c681af45e53f6b1f2ef30d354026cdafb622
+Jinja2==3.1.6 ; sys_platform == "win32" and platform_machine == "AMD64" and python_version >= "3.11" and python_version < "3.15" \
+    --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
+MarkupSafe==3.0.4 ; sys_platform == "win32" and platform_machine == "AMD64" and python_version >= "3.11" and python_version < "3.15" \
+    --hash=sha256:fdb4ca07ab75ffadab4a8b135ad59cdbb3156b99310f3d565370da74a15d6bd3 \
+    --hash=sha256:11935df9bf455ed0c04eb87bcd720f02b1fe5e02128a9430f23aed6f93336fc7 \
+    --hash=sha256:1f1f9477e174582b0a1b583d60b66e1f2cf5d3fe12cee985e4aedf44766600e5 \
+    --hash=sha256:c1bc67752d5f21013cfe430df4062441714eab79f65a6a05e01505957e9c35fe

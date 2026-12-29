@@ -1,6 +1,9 @@
 # Office 문서를 Markdown으로 변환하고 로컬 LLM으로 정리하기
 
-선택한 DOC, DOCX, PPT, PPTX를 Word 또는 PowerPoint에서 읽기 전용으로 열어 Markdown 원문을 만듭니다. 원문을 저장하고 다시 읽어 검증한 뒤, 이 PC의 로컬 모델로 제목·문단·목록을 정리합니다. 입력 폴더 아래의 상대 경로는 유지합니다.
+입력 폴더와 하위 폴더에서 DOC, DOCX, PPT, PPTX를 골라 **선택 N개 변환**을 한 번 누르세요. **로컬 LLM 정리**를 켜면 다음 두 단계가 자동으로 이어집니다.
+
+1. **원문 변환**에서 Word·PowerPoint로 선택한 문서를 하나씩 읽고 `output\raw`에 Markdown을 저장한 뒤 다시 읽어 확인합니다. 이때 Qwen을 불러오지 않습니다.
+2. **Qwen 정리**는 모든 Office 변환과 선택한 OCR 작업이 끝난 뒤에 시작합니다. 검증된 원문을 하나씩 읽어 `output`에 정리본을 만듭니다. 정리할 원문이 없으면 모델을 실행하지 않습니다.
 
 | 입력 폴더에서 선택 | 변환 원문 | 정리본 |
 | --- | --- | --- |
@@ -12,62 +15,132 @@
 
 실제 NASCA 보호 문서와 사내 8GB PC에서의 동작은 별도 검증이 필요합니다. 조회, 추출, 저장이 허용된 문서와 경로만 사용하세요. 성공 결과나 화면의 확인란은 권한을 부여하지 않습니다.
 
-## 바로 실행하기
+## 사내 PC 설치 순서
 
-사내 Python 실행 도구에서 프로젝트 최상위의 **[run.py](run.py)** 를 선택하고 인자 없이 실행하세요. 가상환경 생성이나 활성화, 배치 파일 실행이 필요 없습니다. 터미널에서는 프로젝트 폴더에서 아래 한 줄로 같은 화면을 엽니다.
+**먼저 [run.py](run.py)만 실행해 보세요.** 가상환경, Ollama, 별도 모델 서버는 필요 없습니다. 아래 순서에서 이미 되는 단계는 건너뛰세요. PowerShell을 쓸 수 없으면 사내 Python 실행 도구에서 `run.py`를 인자 없이 선택하면 됩니다.
 
-```powershell
-python run.py
-```
+| 지금 가진 것 또는 제약 | 시작할 곳 |
+| --- | --- |
+| `run.py` 옆에 `nasca_md`, `vendor`, `models`가 있는 실행 폴더 | [1단계](#1단계-사내-pc에서-실행-환경-확인)에서 버전을 확인하고 2단계와 4단계만 시험 |
+| GitHub 소스만 받음 | 1단계에서 먼저 점검하고 부족한 항목만 [3단계](#3단계-빠진-패키지와-qwen-준비)에서 준비 |
+| 사내망에서 외부 다운로드나 pip 사용이 제한됨 | 사내 PC의 Python 버전을 확인하고 [5단계](#5단계-사내에서-설치할-수-없으면-실행-폴더-전달)로 이동 |
+| 폴더를 그대로 전달하기 어려움 | 5단계에서 실행 폴더를 만든 뒤 [6단계](#6단계-폴더-전달이-어려우면-zip으로-전달)에서 ZIP으로 전달 |
 
-`run.py` 옆에 `nasca_md/` 폴더를 함께 두세요. 실행 시 패키지를 설치하거나 내려받지 않습니다. 화면에는 Tk가, Office 문서에는 `pywin32`와 해당 데스크톱 Office 앱이 필요합니다. **환경 정보**에서 설치 상태를 확인할 수 있습니다. 다른 PC에서 처음 실행한다면 [패키지 준비](#다른-pc에서-패키지-준비)를 참고하세요.
+### 1단계 사내 PC에서 실행 환경 확인
 
-## 사내 PC에서 오프라인으로 실행하기
-
-**복사용 폴더를 받았다면** `dist\nasca_md` 전체를 승인된 위치에 복사하세요. 예를 들어 `D:\nasca_md`에 옮겼다면 그 안의 `run.py`를 실행합니다. 복사용 폴더의 `vendor`는 Windows용 CPython 3.14 x64 기준입니다. 이 구성은 가상환경, pip 설치, 별도 Ollama 설치나 인터넷 연결이 필요 없습니다. PC에는 해당 Python과 Tk, 데스크톱 Word·PowerPoint, 선택한 언어의 Windows OCR 구성 요소가 필요합니다. OCR을 쓰지 않으면 언어 팩은 없어도 됩니다.
-
-1. 사내 정책에서 허용하는 경로에 `run.py`, `nasca_md`, `vendor`, `llm`을 함께 둡니다. Python의 자식 프로세스와 로컬 실행 파일이 허용돼야 합니다.
-2. **폴더 변환 → 모델 확인**으로 설치된 로컬 생성 모델을 확인합니다. 기본 모델은 `qwen3:4b`입니다. 다른 모델로 복사용 폴더를 준비했다면 `llm\model.txt`에 기록된 해당 모델을 기본으로 선택합니다.
-3. **환경 정보**에서 Office와 OCR 설치 상태를 확인합니다. 먼저 내용이 알려진 일반 시험 문서로 원문과 정리본을 대조하세요.
-4. 사내 PC에서 PowerShell을 사용할 수 있으면 아래 명령으로도 확인할 수 있습니다. `models --test`는 프로그램에 내장된 짧은 시험 문장만 처리합니다.
+1. 사내에서 허용된 새 폴더에 파일을 두세요. `run.py`와 `nasca_md` 폴더는 같은 위치에 있어야 합니다. ZIP으로 받았다면 먼저 모두 압축 해제하세요.
+2. `run.py`를 실행하고 메뉴의 **환경 정보**를 엽니다. 명령줄이 있으면 `run.py`가 있는 폴더에서 아래 명령을 실행해도 됩니다. `doctor`는 문서를 열지 않습니다.
+3. **Python 버전과 괄호 안의 값**을 적어 두세요. 예를 들어 `cp314-win_amd64`는 Windows용 CPython 3.14 x64입니다. 다른 PC에서 실행 폴더를 만들 때 이 값이 일치해야 합니다.
 
 ```powershell
 python run.py doctor
+python run.py
+```
+
+| 확인할 항목 | 다음에 할 일 |
+| --- | --- |
+| Python 또는 Tk가 없어 창이 열리지 않음 | 사내 담당자에게 Tk가 포함된 Windows용 CPython x64를 요청합니다. 이 프로젝트의 패키지 준비 도구는 3.11~3.14용입니다. |
+| `pywin32`에 버전이 표시되고 필요한 Word 또는 PowerPoint가 `등록됨` | 2단계로 갑니다. Office는 데스크톱 앱을 직접 실행해 로그인과 열람도 확인하세요. |
+| `pywin32`가 `확인 불가` | [3단계](#3단계-빠진-패키지와-qwen-준비)에서 패키지를 준비하세요. 설치가 제한되면 5단계로 갑니다. |
+| `llama-cpp-python` 또는 Windows OCR 언어만 없음 | 우선 2단계를 진행할 수 있습니다. 한국어 OCR은 Windows OCR 언어에 `ko`가 필요합니다. |
+
+### 2단계 Office 원문 변환부터 시험
+
+1. **폴더 변환**에서 **로컬 LLM 정리**와 **PPT 배치 OCR 보조**를 모두 끕니다.
+2. **입력 폴더 선택**을 누르고, 열람과 저장이 허용된 일반 DOCX 또는 PPTX 시험 문서 한 개만 체크하세요. 하위 폴더도 검색합니다.
+3. 추출·저장 허용 확인란을 체크한 뒤 **선택 1개 변환**을 누르세요. 예를 들어 `D:\업무\팀\기준.docx`를 `D:\업무`에서 선택하면 `D:\업무\output\raw\팀\기준.md`가 생깁니다.
+4. **MD 뷰어 → raw · 변환 원문**에서 본문과 표를 확인하세요. 여기서 실패하면 **개별 파일 점검 → 조회 점검**으로 Office 연결과 접근 권한을 먼저 확인합니다. [오류 코드별 조치](#진단-결과-읽기)도 참고하세요.
+
+### 3단계 빠진 패키지와 Qwen 준비
+
+**패키지가 이미 있고 `models`에 GGUF가 있으면 [4단계](#4단계-qwen-정리와-ocr을-차례로-확인)로 갑니다.** 아래 다운로드는 인터넷 사용이 허용된 PC에서만 진행하세요. 사내에서 pip를 쓸 수 없으면 [5단계](#5단계-사내에서-설치할-수-없으면-실행-폴더-전달)로 갑니다.
+
+**A. 실행 패키지 설치**
+
+GitHub 소스의 `run.py`가 있는 폴더에서 실행하세요. Office, OCR, Qwen용 Python 패키지를 [requirements.txt](requirements.txt) 하나로 관리합니다. 첫 줄은 [CPU용 사전 빌드 패키지](https://llama-cpp-python.readthedocs.io/en/latest/#installation) 등을 `wheelhouse`에 받고, 두 번째 줄은 [setup_offline.py](setup_offline.py)로 로컬 패키지의 해시를 확인한 뒤 `vendor`에 설치합니다. 이미 승인된 휠이 있으면 첫 줄을 생략합니다.
+
+```powershell
+python -m pip download --only-binary=:all: --require-hashes --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r requirements.txt -d wheelhouse
+python setup_offline.py
+python run.py doctor
+```
+
+시스템 Python의 패키지 폴더를 변경하지 않습니다. 재설치할 때는 기존 `vendor`를 덮어쓰지 않으므로 새 소스 폴더를 사용하세요. 2단계에서 `pywin32`가 없어 멈췄다면 지금 원문 변환을 다시 확인하세요.
+
+**B. Qwen 모델 준비**
+
+1. `run.py` 옆에 `models` 폴더를 만듭니다. 모델은 Git과 `requirements.txt`에 포함되지 않습니다.
+2. [Qwen 공식 파일 정보](https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/main/Qwen3-4B-Q4_K_M.gguf)를 확인하고 [Qwen3-4B-Q4_K_M.gguf 다운로드](https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf?download=true)를 눌러 약 2.5GB 파일을 `models` 안에 저장하세요. [모델 라이선스](https://huggingface.co/Qwen/Qwen3-4B-GGUF/raw/main/LICENSE)는 같은 위치에 `Qwen3-4B-Q4_K_M.LICENSE.txt`로 저장하면 실행 폴더에 함께 복사됩니다.
+3. 승인된 Qwen3 텍스트 모델 GGUF가 이미 있으면 그 파일을 사용해도 됩니다. 실행 폴더에 `Qwen3-4B-Thinking-2507-Q4_K_M.gguf`가 들어 있다면 그대로 쓰세요. 파일 이름이 다르면 아래 명령에서 실제 이름을 사용하세요. 다른 버전이나 양자화 방식의 파일은 해시도 다릅니다.
+
+```powershell
+Get-FileHash .\models\Qwen3-4B-Q4_K_M.gguf -Algorithm SHA256
 python run.py models
-python run.py models --test qwen3:4b
 ```
 
-**이미 Ollama를 설치한 PC**에서는 `llm` 폴더 없이 실행할 수 있습니다. Ollama가 같은 PC의 `127.0.0.1:11434`에서 실행 중이어야 합니다. 별도의 Python용 Ollama 패키지는 필요 없습니다. [Ollama 오프라인 설정](https://docs.ollama.com/faq)을 참고해 클라우드 기능을 끄려면 Ollama 프로세스를 시작하기 전에 `OLLAMA_NO_CLOUD=1`을 적용하세요.
+`Get-FileHash` 결과를 받은 파일의 배포처가 게시한 SHA256과 비교하세요. 준비 도구로 만든 실행 폴더에는 복사 전 모델 해시가 `models\SHA256.txt`에 기록됩니다. `models` 명령은 인식한 파일 이름만 보여 줍니다. 실제 실행은 다음 단계에서 확인합니다.
 
-### 모델 다운로드와 반입 폴더 준비
+### 4단계 Qwen 정리와 OCR을 차례로 확인
 
-인터넷 사용이 허용된 **준비 PC**에서만 진행합니다. 이미 설치한 모델은 `ollama list`로 확인하고 다시 받을 필요가 없습니다.
+1. `run.py`를 다시 열고 **폴더 변환 → 로컬 LLM 정리 → 모델 확인**을 누릅니다. **시험 문장 정리 성공**이 뜨면 준비된 것입니다. 업무 문서를 사용하지 않습니다. 명령줄에서는 `python run.py models --test`로 같은 시험을 합니다.
+2. OCR을 끈 상태로 2단계의 같은 입력 폴더와 같은 문서를 선택해 변환하세요. 원문과 이력이 유효하면 Office를 다시 열지 않고 정리만 수행합니다. `output\raw\팀\기준.md`와 `output\팀\기준.md`의 문장, 번호, 수치와 표를 대조하세요.
+3. PPT에서 필요할 때만 **PPT 배치 OCR 보조**를 켜세요. 임시 PNG 저장이 허용된 새 시험 PPT를 선택합니다. 이미 변환한 PPT라면 재변환 확인에서 **예**를 선택해야 새로 읽습니다. 오류가 생기면 OCR을 끄고 좌표 판별로 다시 확인하세요.
+4. 일반 문서에서 성공한 뒤 승인된 NASCA 시험 문서로 [사내 검증 순서](#사내-검증-순서)를 진행합니다. 설치 확인이 끝나면 매번 2단계와 4단계를 나눠 실행할 필요가 없습니다. **로컬 LLM 정리**를 켠 채 문서를 한 번만 선택하세요.
 
-1. [Windows용 Ollama](https://ollama.com/download/windows)를 설치하고 실행합니다.
-2. PowerShell에서 [Qwen3 4B](https://ollama.com/library/qwen3:4b) 모델을 [다운로드](https://docs.ollama.com/cli)합니다. 모델 파일은 약 2.5GB입니다.
+8GB RAM 환경에서는 다른 대용량 작업을 닫고 한 파일부터 시험하세요. Qwen3는 [llama-cpp-python](https://llama-cpp-python.readthedocs.io/en/latest/)으로 CPU에서 실행합니다. 모델을 불러오지 못하면 **로컬 LLM 정리**를 끄고 원문을 먼저 저장하세요. 나중에 **신규·변경만 선택**으로 정리를 이어갈 수 있습니다.
+
+### 5단계 사내에서 설치할 수 없으면 실행 폴더 전달
+
+**준비 PC**에서 아래 작업을 합니다. 사내 PC와 같은 Windows용 CPython 버전과 x64 환경, Tk, pip가 필요합니다.
+
+1. [소스 저장소](https://github.com/youbby/nasca_md)를 새 폴더에 준비합니다. GitHub에서 소스만 받으면 패키지와 모델은 들어 있지 않습니다.
+2. 3단계 A의 `pip download` 한 줄로 `wheelhouse`를 준비하고 B의 모델과 라이선스를 `models`에 둡니다. 이 절차에서는 `setup_offline.py`를 따로 실행할 필요가 없습니다.
+3. 소스 폴더에서 아래 명령을 실행합니다. [준비 도구](tools/prepare_offline.py)는 로컬 휠과 모델을 검증하고, 복사본의 Office·OCR 모듈을 불러온 뒤 실제 Qwen 시험 문장을 처리합니다. **준비 완료**가 표시되면 전달할 수 있습니다.
 
 ```powershell
-ollama pull qwen3:4b
-ollama list
-```
-
-3. 소스 저장소에서 Windows용 CPython 3.14 x64와 pip를 사용해 아래 명령으로 준비합니다. 승인된 휠이 `wheelhouse`에 이미 있으면 첫 줄은 생략합니다.
-
-```powershell
-python -m pip download --only-binary=:all: --require-hashes -r requirements.txt -d wheelhouse
 python tools\prepare_offline.py
 ```
 
-준비 도구는 로컬 휠의 해시를 검증해 패키지를 `vendor`에 넣습니다. 설치된 Ollama의 CPU 실행 파일·라이브러리와 지정한 모델 하나의 구성·가중치를 복사하고 해시와 모델 인식을 확인합니다. 기존 폴더를 덮어쓰지 않습니다. 새 경로는 `--dest`, 다른 설치 위치는 `--ollama`와 `--models`로 지정하세요. ZIP, 문서, 이력, 예제, 사용자별 Ollama 키·설정은 복사하지 않습니다. `dist`, `llm`, `vendor`, `wheelhouse`는 Git에서 제외됩니다.
+기본 출력은 `dist\nasca_md`입니다. 기존 폴더를 덮어쓰지 않습니다. 새 경로와 다른 모델을 지정하려면 `python tools\prepare_offline.py --model ".\models\Qwen3-4B-Q4_K_M.gguf" --dest ".\dist\nasca_md_2"`처럼 실행하세요.
 
-8GB PC에서는 한 번에 문서 한 개, 모델 한 개를 CPU로 처리합니다. 메모리가 부족하면 준비 PC에서 [Qwen3 1.7B](https://ollama.com/library/qwen3:1.7b)를 받아 별도 폴더를 준비할 수 있습니다. 작은 모델의 분류 결과는 시험 문서로 다시 확인하세요.
-
-```powershell
-ollama pull qwen3:1.7b
-python tools\prepare_offline.py --model qwen3:1.7b --dest dist\nasca_md_small
+```text
+dist\nasca_md\
+├── run.py
+├── nasca_md\
+├── vendor\cp314-win_amd64\      준비한 Python 버전에 따라 달라짐
+├── models\                     GGUF 한 개와 SHA256.txt
+├── 사용안내.txt
+└── README.md
 ```
 
-`llm` 폴더가 있으면 프로그램은 그 안의 Ollama를 이 PC의 임시 루프백 포트에서 사용하고 작업 후 종료합니다. 이때 클라우드 기능은 끕니다. 모델을 자동으로 받지 않습니다. 사내에서 실행 파일 사용이 제한되면 **로컬 LLM 정리**를 해제하고 변환 원문만 만들 수 있습니다. 다른 Python 버전에는 [해당 버전의 패키지](#다른-pc에서-패키지-준비)를 준비하세요.
+**사내 PC**로 새로 만든 `dist\nasca_md` 폴더 전체만 승인된 경로로 복사하세요. 예를 들어 `D:\nasca_md\run.py`를 실행하고 1·2·4단계를 확인합니다. 사내 PC에서 pip나 인터넷을 사용할 필요가 없습니다. Python과 Tk, 데스크톱 Office, 선택 사항인 Windows OCR 언어는 PC에 있어야 합니다.
+
+- 작업에는 같은 Python의 하위 프로세스와 패키지의 `.pyd`, `.dll` 로드 권한이 필요합니다. 정책상 차단되면 담당자에게 확인하세요. 압축을 풀어도 실행 정책은 그대로 적용됩니다.
+- Git, 가상환경, 휠 저장소, 샘플, 업무 문서, `output`, 이력은 전달 대상에서 제외합니다. 준비 도구는 ZIP을 만들지 않습니다.
+
+### 6단계 폴더 전달이 어려우면 ZIP으로 전달
+
+사내에서 ZIP 반입을 허용할 때만 사용하세요. Qwen 파일 하나가 약 2.5GB이므로 [단일 파일 2GB 제한이 있는 Compress-Archive](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.archive/compress-archive) 대신 [Python 표준 zipfile](https://docs.python.org/3/library/zipfile.html#command-line-interface)을 사용합니다.
+
+1. **준비 PC**에서 5단계로 만든 새 실행 폴더에 업무 파일이 없는지 확인하세요. 소스 최상위에서 다음 명령을 실행합니다. 같은 이름의 ZIP이 이미 있으면 새 이름을 사용하세요.
+
+```powershell
+python -m zipfile -c .\dist\nasca_md.zip .\dist\nasca_md
+python -m zipfile -t .\dist\nasca_md.zip
+Get-FileHash .\dist\nasca_md.zip -Algorithm SHA256
+```
+
+2. 검사 오류가 없으면 `nasca_md.zip`과 비교용 SHA256 값을 승인된 방법으로 전달합니다. 크기 제한을 넘으면 사내 대용량 파일 전달 절차를 이용하세요.
+3. **사내 PC**에서는 ZIP을 받은 폴더에서 해시가 일치하는지 먼저 확인하고, 검사 오류가 없을 때만 새 위치에 풉니다. 아래는 `D:\PoC`에 처음 푸는 예입니다.
+
+```powershell
+Get-FileHash .\nasca_md.zip -Algorithm SHA256
+python -m zipfile -t .\nasca_md.zip
+python -m zipfile -e .\nasca_md.zip D:\PoC
+python D:\PoC\nasca_md\run.py
+```
+
+4. 명령줄이 제한되면 승인된 압축 도구로 전체를 풀고 사내 Python 실행 도구로 `run.py`를 여세요. 1·2·4단계가 모두 성공하면 설치가 끝납니다.
 
 ## 사용 방법
 
@@ -82,15 +155,16 @@ python tools\prepare_offline.py --model qwen3:1.7b --dest dist\nasca_md_small
 
 - 입력 폴더 바로 아래의 `output`, Office 임시 파일(`~$`로 시작), 하위 폴더의 심볼릭 링크와 정션은 건너뜁니다. 접근할 수 없는 항목은 건수로 알립니다.
 - 저장 위치에 같은 이름이 이미 있으면 `비교 (2).md`, `비교 (3).md`처럼 번호를 붙입니다. 원본과 기존 결과를 덮어쓰지 않습니다.
-- **중지**를 누르면 검색이나 모델 응답 대기를 중지합니다. 진행 중인 Office 추출은 안전하게 마치고 검증된 원문을 유지합니다. 파일 하나가 실패해도 다음 선택 항목을 계속 처리합니다. **실패만 선택**으로 재시도할 수 있습니다.
+- 진행 표시가 **1단계 원문 변환**에서 **2단계 Qwen 정리**로 바뀔 때 파일 수를 다시 셉니다. 예를 들어 10개 중 1개가 이미 정리됐고 1개가 변환에 실패하면 2단계에서는 8개만 처리합니다. 기존 원문만 있는 문서도 새 변환이 모두 끝난 뒤 정리합니다.
+- **중지**를 누르면 진행 중인 Office 문서 한 개의 변환과 원문 저장을 마친 뒤 멈춥니다. 정리 중에는 현재 모델 호출을 중단하고 이미 저장한 원문과 정리본을 유지합니다. **새로고침 → 신규·변경만 선택**으로 남은 문서를 다시 처리할 수 있습니다.
+- 문서 하나가 실패해도 나머지 작업은 계속합니다. 정리 대기 중 Office 원본의 크기나 수정 시각이 달라지거나 원문 내용이 바뀌면 해당 파일은 `CHANGED`로 중단합니다. 확인 후 **실패만 선택**으로 다시 시도하세요.
 - 목록을 읽은 뒤 변경되거나 사라진 파일은 `CHANGED`로 표시됩니다. **새로고침**하면 선택을 해제하고 목록과 이력을 다시 읽습니다.
-
 - `output\raw`는 원문 전용입니다. 입력 폴더 바로 아래 이름이 `raw`, `_raw`인 폴더의 정리본은 각각 `output\_raw`, `output\__raw`에 둡니다.
 
 ### 로컬 LLM 정리 방식
 
 - 한 번에 최대 20줄씩 처리합니다. 한 구간의 입력 크기를 제한하고 긴 줄은 앞뒤 일부로 역할을 판단합니다. 저장할 때는 원래 줄 전체를 사용합니다.
-- [구조화된 응답](https://docs.ollama.com/capabilities/structured-outputs)에서 번호별 제목, 절, 본문, 항목, 연결만 허용합니다. 제목과 목록 기호를 넣고 문장 중간에서 끊긴 줄은 이어 붙입니다. 기존 제목과 좌우 구분, 목록, Markdown 표, 중첩 HTML 표, 코드 블록은 유지합니다.
+- JSON 문법을 제한해 번호별 제목, 절, 본문, 항목, 연결만 허용합니다. 제목과 목록 기호를 넣고 문장 중간에서 끊긴 줄은 이어 붙입니다. 기존 제목과 좌우 구분, 목록, Markdown 표, 중첩 HTML 표, 코드 블록은 유지합니다.
 - 정리할 일반 본문이 없거나 변경할 구조가 없으면 두 파일의 내용이 같을 수 있습니다. 소제목이나 문장 연결 판단에는 오류가 있을 수 있으므로 변환 원문과 비교하세요.
 - 모델이 없거나 응답이 누락·중단되면 부분 정리본은 만들지 않습니다. **실패만 선택** 또는 **신규·변경만 선택**으로 재시도합니다. 이력과 원문이 유효하면 Office를 다시 열지 않습니다. 저장한 파일의 사후 검증에 실패한 경우에는 해당 파일과 오류 안내를 확인하세요.
 - 이후 검색용 문서를 수집할 때는 정리본과 같은 내용이 중복되지 않도록 `output\raw`를 제외하세요.
@@ -193,6 +267,7 @@ markdown = read_markdown("examples/word.md")
 | --- | --- |
 | 폴더 검색 | 하위 폴더의 네 가지 형식만 표시되고 `output`과 `~$` 임시 파일은 제외됨 |
 | 선택 변환 | 서로 다른 폴더의 동명 문서 중 선택한 쪽만 저장되고, 다시 실행하면 기존 결과가 유지됨 |
+| 단계 전환 | 일반 문서 2개 이상을 선택했을 때 모든 `output\raw` 파일이 먼저 생긴 뒤에만 Qwen 정리가 시작됨 |
 | 로컬 LLM | 원문과 정리본의 문장, 번호, 수치와 표가 일치함. 모델 중지 후 원문이 남고 재개 시 Office를 다시 열지 않음 |
 | MD 뷰어 | 연결 폴더와 왼쪽 하위 폴더가 일치하고 동명 파일을 구분할 수 있음. 다른 입력 폴더로 바꾸면 이전 본문이 사라짐 |
 | HTML 변환 | HTML 코드와 저장 파일이 일치하고 네트워크 없이 제목, 한글, 표 안의 표가 표시됨 |
@@ -230,10 +305,11 @@ markdown = read_markdown("examples/word.md")
 | `TIMEOUT` | 개별 파일 기본 120초, 폴더 변환 파일당 300초, 배치 OCR 옵션 사용 시 파일당 600초 대기 초과. 작업용 Python 프로세스만 종료하며 남은 Office 창이나 인증 안내는 직접 확인 |
 | `write` / `EXISTS` | 저장 권한, 기존 파일과 이름 충돌, 디스크 상태, 저장 정책 |
 | `verify` / `MISMATCH` | 쓰기는 완료됐으나 다시 읽지 못했거나 내용이 다름. 생성된 파일은 보존됨 |
-| `MISSING_DEPENDENCY` / `OCR_DEPENDENCY` | **환경 정보**에서 실제 실행 중인 Python의 `pywin32` 및 OCR 패키지를 확인하고 [패키지 준비](#다른-pc에서-패키지-준비)를 참고 |
-| `LLM_OFFLINE` / `LLM_BUNDLE` | 로컬 Ollama 실행 상태 또는 복사용 `llm` 폴더 구성과 사내 실행 권한을 확인 |
-| `LLM_MODEL` / `LLM_REMOTE` | **모델 확인**을 눌러 로컬에 설치된 생성 모델을 선택. 클라우드 모델과 임베딩 모델은 제외 |
-| `LLM_TIMEOUT` / `LLM_REQUEST` / `LLM_RESPONSE` | 메모리, 모델 호환성, 구간별 응답을 확인하고 변환 원문으로 재시도 |
+| `MISSING_DEPENDENCY` / `OCR_DEPENDENCY` | **환경 정보**에서 `pywin32`, OCR 언어와 실제 Python 버전을 확인하고 [패키지 준비](#3단계-빠진-패키지와-qwen-준비)를 진행 |
+| `LLM_MODEL` | `run.py` 옆 `models` 바로 아래에 정상적인 Qwen3 GGUF가 있는지 확인. 브라우저로 저장한 웹페이지와 미완료 파일은 사용할 수 없음 |
+| `LLM_DEPENDENCY` | `llama-cpp-python`, NumPy와 CPU DLL, `vendor`의 Python 버전 일치 여부 확인. 준비 PC에서 [실행 폴더 다시 만들기](#5단계-사내에서-설치할-수-없으면-실행-폴더-전달) |
+| `LLM_WORKER` / `LLM_LOAD` | 같은 Python의 하위 프로세스와 DLL 허용 여부, CPU 호환성, 모델 형식과 SHA256, 여유 메모리 확인 |
+| `LLM_TIMEOUT` / `LLM_RESPONSE` | 메모리, 구간별 제한 시간과 모델 호환성을 확인하고 **모델 확인**에 성공하면 저장된 원문으로 재시도 |
 | `SKIPPED` | 기존 결과가 있어 다시 변환하지 않은 문서. 재변환하려면 선택 후 확인창에서 **예**를 선택 |
 | `OCR_CLEANUP` | 저장 위치의 임시 PNG나 폴더를 삭제하지 못함. 임시 파일 상태를 확인 |
 | `CHANGED` / `OUTPUT_LINK` | 원본 변경 여부와 출력 위치에 연결된 폴더가 있는지 확인 |
@@ -245,7 +321,7 @@ markdown = read_markdown("examples/word.md")
 
 - NASCA 암호 분석, 보호 해제, 원본 바이너리 파싱, 화면 캡처, 클립보드 자동화, 우회 재시도를 하지 않습니다. Office 본문 조회가 거부되면 중단하며 이미지를 이용해 본문을 복원하지 않습니다.
 - 진단 JSON에는 입력·출력 경로, 문서명, 시트명, 본문, 수식 문자열을 담지 않습니다. 형식, 엔진, 버전, 글자 수, 구조 통계, 처리 단계, 경고와 오류 번호는 포함됩니다. 공유 전 사내 기준을 확인하세요.
-- 정리 기능은 같은 PC의 Ollama에만 연결합니다. 설치된 모델과 가중치 정보를 확인한 뒤 [로컬 채팅 API](https://docs.ollama.com/api/chat)에 문서의 일부 문구를 보냅니다. HTTP 프록시나 리디렉션을 사용하지 않습니다. Office와 보안 에이전트의 자체 통신, 임시 파일, 최근 기록 및 명령줄 기록은 이 도구의 통제 범위 밖입니다. 경로 노출이 우려되면 GUI를 사용하세요.
+- 정리 기능은 같은 Python으로 `run.py --llm-worker`를 실행하고 표준 입출력으로 줄별 문구와 분류 결과만 교환합니다. 모델과의 통신에 네트워크, HTTP 서버, 외부 API를 사용하지 않습니다. 문서 내용과 경로를 작업 프로세스의 명령줄에 넣지 않습니다. Office와 보안 프로그램의 자체 통신 및 임시 파일, 최근 기록, 명령줄 기록은 이 도구의 통제 범위 밖입니다.
 - [매크로 보안 설정](https://learn.microsoft.com/en-us/office/vba/api/office.msoautomationsecurity)을 문서를 여는 동안 `ForceDisable`로 지정하고 기존 값으로 돌립니다. Excel의 외부 통합 문서 링크는 업데이트하지 않습니다. 이 처리는 악성 파일 격리 기능이 아닙니다. [Excel 4.0 매크로 예외](https://learn.microsoft.com/en-us/office/vba/api/excel.application.automationsecurity)도 있으므로 출처가 확인된 시험 문서를 사용하세요.
 
 ## 지원 범위
@@ -269,7 +345,7 @@ PoC는 본문 200만 자, 표 합계 25,000칸, 표 너비 256열, 중첩 깊이
 python run.py doctor
 python run.py convert '.\업무\비교.pptx' --approved
 python run.py convert '.\업무\기준.docx' --approved --raw-only
-python run.py organize '.\업무\output\raw\기준.md' --model qwen3:4b --approved
+python run.py organize '.\업무\output\raw\기준.md' --approved
 python run.py probe '.\examples\sample.docx' --json
 python run.py probe '.\examples\sample.pptx' --report '.\slides-check.json'
 python run.py convert '.\examples\sample.docx' --approved -o '.\word-test.md'
@@ -278,19 +354,11 @@ python run.py convert '.\examples\sample.xlsx' --approved --formulas -o '.\sheet
 python run.py convert '.\examples\sample.png' --approved --lang ko -o '.\ocr-test.md'
 ```
 
+`python run.py models --test`는 기본 모델을 시험합니다. 다른 파일을 사용하려면 `models --test` 뒤에 실제 GGUF 파일명을 적거나 `convert`, `organize`에 `--model 파일명.gguf`를 추가하세요.
+
 `convert`는 기본적으로 원문과 정리본을 만들고 `--raw-only`는 원문만 만듭니다. `-o`는 모델 호출 없이 새 MD 하나를 직접 저장하는 옵션입니다. `organize`는 이미 저장된 MD를 정리하며 기본 응답 제한 시간은 구간당 180초입니다. 개별 명령은 폴더 변환 이력을 갱신하지 않습니다.
 
 `--layout-ocr`는 임시 이미지 저장이 허용된 PPT, PPTX 변환에만 지정하세요. `doctor`는 설치 정보만 확인하며 문서를 열지 않습니다. `probe`와 `convert`는 한 번에 한 파일만 받습니다. `--timeout 240`으로 대기 시간을 초 단위로 지정할 수 있습니다. `--report`는 새 JSON 파일을 만듭니다. 종료 코드는 `0` 성공, `1` 작업 실패, `2` 인자 오류, `3` 별도 진단 파일 저장 실패입니다.
-
-## 다른 PC에서 패키지 준비
-
-사내 Python에 필요한 패키지가 이미 있다면 바로 `run.py`를 실행하세요. 문서 처리 시 시간 제한과 Office 작업 격리를 위해 **같은 Python으로 `run.py --worker`를 실행하는 하위 프로세스**가 필요합니다. 문서 경로는 이 프로세스의 명령줄에 넣지 않습니다.
-
-- **Office와 OCR의 실행 패키지는 [requirements.txt](requirements.txt) 하나로 설치합니다.** Windows에서 이 목록을 설치하면 Office용 `pywin32`와 Python 3.11 이상에서 사용할 수 있는 [Windows OCR용 winrt](https://pypi.org/project/winrt-runtime/4.2.1/) 패키지가 함께 준비됩니다. 기본 문서 변환은 `pywin32`만 있어도 동작합니다. OCR을 쓰려면 해당 언어의 Windows OCR 구성 요소도 필요합니다.
-- **사내 관리 환경**에서는 해당 Python 버전에 맞는 패키지를 승인된 경로로 준비하세요. 직접 설치할 수 없다면 담당자에게 `requirements.txt` 한 개를 전달하세요. `requirements-dev.txt`는 개발용이므로 실행할 때 필요하지 않습니다.
-- **오프라인 준비**는 Windows용 CPython 3.14 x64와 pip, 같은 `requirements.txt`에 맞는 승인된 `wheelhouse/`가 있을 때만 사용합니다. [setup_offline.py](setup_offline.py)를 한 번 실행하면 로컬 휠의 해시를 검증하고 `vendor/cp314-win_amd64/`에 패키지를 둡니다. 시스템 Python의 설치 폴더는 변경하지 않습니다. 이미 준비한 `vendor/`를 같은 환경으로 옮길 때는 `run.py`와 같은 폴더에 두세요.
-
-Git 저장소에는 `vendor/`, `wheelhouse/`, `examples/`가 포함되지 않습니다. 평소에는 `run.py`만 실행하면 됩니다.
 
 ## 개발 및 회귀 테스트
 
@@ -304,7 +372,7 @@ python -m unittest discover -s tests -v
 Remove-Item Env:\NASCA_MD_LIVE
 ```
 
-실제 모델 연동 테스트를 추가하려면 `$env:NASCA_MD_LLM_LIVE = '1'`을 설정하세요. 기본 `qwen3:4b` 외의 모델은 `NASCA_MD_MODEL`에 지정합니다. 시험용으로 작성한 짧은 문서만 사용합니다.
+실제 모델 연동 테스트를 추가하려면 `$env:NASCA_MD_LLM_LIVE = '1'`을 설정하세요. 다른 모델은 `models` 폴더에 넣고 파일명을 `NASCA_MD_MODEL`에 지정합니다. 시험용으로 작성한 짧은 문서만 사용합니다.
 
 기본 테스트는 모의 Office 객체와 임시 파일을 사용하며 별도 Python 프로세스의 Markdown 읽기도 검사합니다. `NASCA_MD_LIVE=1`은 추가로 예제만 실제 Office와 한국어 OCR으로 읽고 저장 결과와 원본 보존, GUI의 하위 폴더 선택 변환과 미리보기·저장·초기화를 확인합니다. Office 언어, 지역 설정, OCR 버전에 따라 예제 출력이 다를 수 있습니다.
 

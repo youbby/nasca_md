@@ -6,13 +6,15 @@ import stat
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from threading import Event
 
 from . import files
 from .history import HISTORY_WARNING, Previous, begin_tracking, load_history, remember
 from .local_llm import DEFAULT_MODEL, LocalModel
-from .md_jobs import organize_saved, save_raw
+from .md_jobs import markdown_digest, organize_saved, save_raw
+from .md_view import read_source
 from .model import FOLDER_FORMATS, Document, Report, Stop
 from .service import TIMEOUT, analyze
 
@@ -94,54 +96,79 @@ def _input_path(doc: Document, folder: Path) -> Path:
     return relative
 
 
-def _convert(
-    doc: Document, folder: Path, options: Options, progress: Callable[[str], None],
-    previous: Previous | None, model: LocalModel | None,
-) -> Outcome:
+@dataclass(frozen=True)
+class _Pending:
+    """Only file metadata and a digest cross the boundary between the two passes."""
+
+    document: Document
+    report: Report
+    raw: Path
+    number: int
+    digest: bytes
+
+
+def _prepare_raw(
+    doc: Document, folder: Path, options: Options, previous: Previous | None, progress: Callable[[str], None],
+) -> _Pending | Outcome:
     relative = _input_path(doc, folder)
     output = folder / "output"
     if previous and previous.unchanged and doc not in options.reconvert:
-        if previous.complete(model is not None):
+        if previous.complete(options.model is not None):
             return Outcome.skip(doc, previous.target)
-        # A verified raw file already exists. Never re-open Office just to retry the LLM.
-        raw, number = previous.raw, previous.number
-        report = Report("convert", format=doc.path.suffix[1:].lower(), ok=True)
-        expected = None
+        # An unfinished earlier job needs no Office session.
+        raw = previous.raw
+        if raw is None:
+            raise Stop("CHANGED", "변환 원문을 다시 확인하고 목록을 새로고침하세요.")
         progress("원문 재사용")
-    else:
-        raw = files.output_path(output, relative, raw=True)
-        files.ensure_parent(output, raw)
-        begin_tracking(folder)
-        use_ocr = options.layout_ocr and FOLDER_FORMATS[doc.path.suffix.lower()] == "PowerPoint"
-        progress("변환 중")
-        result = analyze(
-            doc.path, mode="convert", approved=options.approved, timeout=options.timeout,
-            layout_output=raw.parent if use_ocr else None, language=options.language,
-        )
-        if not result.report.ok:
-            return Outcome(doc, result.report)
-        progress("원문 저장 중")
-        _input_path(doc, folder)
-        report, raw, number = save_raw(result, output, relative)
-        if not report.ok:
-            return Outcome(doc, report, raw)
-        if not remember(folder, doc, number):
-            report.warn(HISTORY_WARNING)
-        if model is None:
-            report.message = "변환 원문을 output\\raw에 저장하고 확인했습니다."
+        report = Report("convert", format=doc.path.suffix[1:].lower(), stage="verify")
+        try:
+            digest = markdown_digest(read_source(raw, output))
+        except (OSError, ValueError, Stop) as exc:
+            report.fail(exc)
             return Outcome(doc, report, raw, raw)
-        expected = result.markdown
+        report.succeed("저장된 변환 원문을 다시 확인했습니다.")
+        return _Pending(doc, report, raw, previous.number, digest)
 
+    raw = files.output_path(output, relative, raw=True)
+    files.ensure_parent(output, raw)
+    begin_tracking(folder)
+    use_ocr = options.layout_ocr and FOLDER_FORMATS[doc.path.suffix.lower()] == "PowerPoint"
+    progress("변환 중")
+    result = analyze(
+        doc.path, mode="convert", approved=options.approved, timeout=options.timeout,
+        layout_output=raw.parent if use_ocr else None, language=options.language,
+    )
+    if not result.report.ok:
+        return Outcome(doc, result.report)
+    progress("원문 저장 중")
+    _input_path(doc, folder)
+    report, raw, number = save_raw(result, output, relative)
+    if not report.ok:
+        return Outcome(doc, report, raw)
+    if not remember(folder, doc, number):
+        report.warn(HISTORY_WARNING)
+    report.message = "변환 원문을 output\\raw에 저장하고 확인했습니다."
+    if options.model is None:
+        return Outcome(doc, report, raw, raw)
+    return _Pending(doc, report, raw, number, markdown_digest(result.markdown))
+
+
+def _finish(
+    job: _Pending, folder: Path, model: LocalModel, progress: Callable[[str], None],
+) -> Outcome:
+    doc = job.document
+    output = folder / "output"
+    target = files.output_path(output, doc.path.relative_to(folder))
     report, target, final_number = organize_saved(
-        raw, model, report=report, output=output, target=files.output_path(output, relative), number=number,
-        progress=progress, recheck=lambda: _input_path(doc, folder), expected=expected,
+        job.raw, model, report=job.report, output=output, target=target, number=job.number,
+        progress=progress, recheck=lambda: _input_path(doc, folder), expected_digest=job.digest,
     )
     if report.ok:
-        if not remember(folder, doc, number, final_number):
+        if not remember(folder, doc, job.number, final_number):
             report.warn(HISTORY_WARNING)
     else:
         report.warn("변환 원문은 유지했습니다. 같은 문서를 선택하면 정리를 다시 시도할 수 있습니다.")
-    return Outcome(doc, report, target or raw, raw)
+    return Outcome(doc, report, target or job.raw, job.raw)
 
 
 def convert_selected(
@@ -151,38 +178,70 @@ def convert_selected(
     *,
     stop: Event | None = None,
     on_progress: Callable[[Document, str], None] | None = None,
+    on_step: Callable[[str, int, int], None] | None = None,
 ) -> Iterator[Outcome]:
-    """Never re-scan for more files. Each event contains only status, not conversion text."""
+    """Finish every Office worker before creating a model. Emit one result per attempted file."""
     if not options.approved:
         raise Stop("APPROVAL_REQUIRED", "선택한 문서의 추출 및 저장 허용 여부를 확인하세요.")
     if not 1 <= options.timeout <= 3600:
         raise Stop("TIMEOUT_RANGE", "시간 제한은 1~3600초로 설정하세요.")
     folder = folder.absolute()
-    chosen = tuple(selected)
-    # Consult verified history again at the start of a job. A result may have
-    # been saved by another job since the selection was displayed.
+    unique = {}
+    for doc in selected:
+        unique.setdefault(doc.path, doc)
+    chosen = list(unique.values())
     prior = load_history(folder, chosen, discover=False)
-    with LocalModel(options.model, stop) if options.model is not None else nullcontext() as model:
-        yield from _run(chosen, folder, options, prior.records, model, stop, on_progress)
+    jobs: list[_Pending | Outcome] = []
 
+    def stopped():
+        return stop is not None and stop.is_set()
 
-def _run(chosen, folder, options, previous, model, stop, on_progress):
-    seen = set()
-    for doc in chosen:
-        if stop is not None and stop.is_set():
-            return
-        if doc.path in seen:
-            continue
-        seen.add(doc.path)
+    def status(doc, message):
+        if on_progress:
+            on_progress(doc, message)
 
-        def progress(status, current=doc):
-            if on_progress:
-                on_progress(current, status)
-
+    # Pass 1. Save and verify each raw Markdown before starting the next Office worker.
+    for index, doc in enumerate(chosen, 1):
+        if stopped():
+            break
+        if on_step:
+            on_step("1단계 원문 변환" if options.model else "원문 변환", index, len(chosen))
         try:
-            outcome = _convert(doc, folder, options, progress, previous.get(doc), model)
+            item = _prepare_raw(doc, folder, options, prior.records.get(doc), partial(status, doc))
         except Exception as exc:  # noqa: BLE001 - isolate a failed document and hide native messages
             report = Report("convert")
             report.fail(exc)
-            outcome = Outcome(doc, report)
-        yield outcome
+            item = Outcome(doc, report)
+        if isinstance(item, _Pending):
+            status(doc, "정리 대기")
+        elif options.model is None:
+            yield item
+            continue
+        else:
+            status(doc, "건너뜀" if item.skipped else "변환 실패")
+        jobs.append(item)
+
+    # Pass 2. No Office calls below this point, including retries and mixed selections.
+    count = sum(isinstance(job, _Pending) for job in jobs)
+    client = LocalModel(options.model, stop) if count and not stopped() else nullcontext()
+    with client as model:
+        position = 0
+        for job in jobs:
+            if isinstance(job, Outcome):
+                yield job
+                continue
+            if model is None or stopped():
+                job.report.message = "원문 확인을 마쳤습니다. 정리는 다음 실행에서 이어갈 수 있습니다."
+                yield Outcome(job.document, job.report, job.raw, job.raw)
+                continue
+            position += 1
+            if on_step:
+                on_step("2단계 Qwen 정리", position, count)
+            try:
+                result = _finish(job, folder, model, partial(status, job.document))
+            except Exception as exc:  # noqa: BLE001 - keep the verified raw file for retry
+                report = Report(**job.report.public())
+                report.stage = "organize"
+                report.fail(exc)
+                result = Outcome(job.document, report, job.raw, job.raw)
+            yield result

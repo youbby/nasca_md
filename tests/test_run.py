@@ -14,21 +14,31 @@ from nasca_md.service import ROOT, analyze
 
 
 class DirectScriptTests(unittest.TestCase):
-    def test_office_and_ocr_share_the_offline_requirements(self):
+    def test_office_ocr_and_qwen_share_the_offline_requirements(self):
         requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-        for package in ("pywin32", "winrt-runtime", "winrt-Windows.Media.Ocr"):
+        for package in ("pywin32", "winrt-runtime", "winrt-Windows.Media.Ocr", "llama-cpp-python", "numpy"):
             self.assertIn(package + "==", requirements)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root / "wheelhouse").mkdir()
+            abi = "cp314-win_amd64"
+            vendor = root / "vendor" / abi
+
+            def fake_install(command, **kwargs):
+                target = Path(command[command.index("--target") + 1])
+                self.assertNotEqual(target, vendor)
+                target.mkdir()
+                (target / "module.py").touch()
+
             with (
-                patch.object(setup_offline, "__file__", str(root / "setup_offline.py")),
-                patch("setup_offline.sysconfig.get_config_var", return_value="cp314-win_amd64"),
-                patch("setup_offline.subprocess.run") as install,
+                patch.multiple(setup_offline, ROOT=root, ABI=abi, VENDOR=vendor),
+                patch("setup_offline.subprocess.run", side_effect=fake_install) as install,
                 patch("builtins.print"),
             ):
-                install.return_value.returncode = 0
                 self.assertEqual(setup_offline.main(), 0)
+                self.assertTrue((vendor / "module.py").exists())
+                self.assertEqual(setup_offline.main(), 1)
+                install.assert_called_once()
             args = install.call_args.args[0]
             self.assertEqual(args[args.index("-r") + 1], str(root / "requirements.txt"))
             self.assertIn("--no-index", args)

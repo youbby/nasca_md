@@ -255,11 +255,25 @@ class ViewerTabTests(unittest.TestCase):
         self.wait_idle()
         panel.all_btn.invoke()
         panel.confirm.invoke()
-        with patch("nasca_md.folder_gui.installed_models", return_value=["test:2b"]):
+        with (
+            patch("nasca_md.folder_gui.installed_models", return_value=["test.gguf"]),
+            patch("nasca_md.folder_gui.probe_model") as probe,
+        ):
             panel.check_btn.invoke()
             self.wait_idle()
-        self.assertEqual(panel.model.get(), "test:2b")
+        probe.assert_called_once_with("test.gguf", panel.stop)
+        self.assertIn("시험 문장 정리 성공", panel.status.get())
+        self.assertEqual(panel.model.get(), "test.gguf")
         self.assertFalse(panel.approved.get())
+        with (
+            patch("nasca_md.folder_gui.installed_models", return_value=["other.gguf", "test.gguf"]),
+            patch("nasca_md.folder_gui.probe_model", side_effect=Stop("LLM_LOAD", "CPU 확인")) as probe,
+        ):
+            panel.check_btn.invoke()
+            self.wait_idle()
+        probe.assert_called_once_with("test.gguf", panel.stop)
+        self.assertIn("LLM_LOAD", panel.status.get())
+        self.assertEqual(tuple(panel.models.cget("values")), ("other.gguf", "test.gguf"))
         panel.confirm.invoke()
         source = "입고 안내\n\n품번 X-101을 확인합니다.\n"
         report = Report("convert", stage="render")

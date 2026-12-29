@@ -13,6 +13,10 @@ def main(argv=None) -> int:
         sys.path.insert(0, str(root))
 
     args = sys.argv[1:] if argv is None else argv
+    if args == ["--llm-worker"]:
+        from nasca_md.local_llm import worker_main
+
+        return worker_main()
     if args == ["--worker"]:
         from nasca_md.worker import main as worker
 

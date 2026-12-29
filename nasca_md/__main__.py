@@ -9,10 +9,9 @@ from pathlib import Path
 
 from .diagnostics import doctor, environment_text, summary
 from .files import check_output, ensure_parent
-from .local_llm import DEFAULT_MODEL, LocalModel, installed_models
+from .local_llm import DEFAULT_MODEL, LocalModel, installed_models, probe_model
 from .md_jobs import organize_saved, save_single
 from .model import Report, Stop
-from .organize import organize
 from .service import (
     TIMEOUT,
     analyze,
@@ -29,7 +28,7 @@ def parser() -> argparse.ArgumentParser:
     env = commands.add_parser("doctor", help="설치 정보 확인")
     env.add_argument("--json", action="store_true", help="JSON으로 출력")
     models = commands.add_parser("models", help="오프라인 생성 모델 확인")
-    models.add_argument("--test", metavar="MODEL", help="지정한 모델로 내장 시험 문장 정리")
+    models.add_argument("--test", metavar="GGUF", nargs="?", const=DEFAULT_MODEL, help="Qwen3로 내장 시험 문장 정리")
     clean = commands.add_parser("organize", help="기존 Markdown 파일을 로컬 모델로 정리")
     clean.add_argument("input", type=Path, help="output/raw 안의 변환 원문 또는 승인된 .md 파일")
     clean.add_argument("--model", default=DEFAULT_MODEL, help=f"로컬 모델 이름 (기본 {DEFAULT_MODEL})")
@@ -129,8 +128,7 @@ def main(argv=None) -> int:
     if args.command == "models":
         try:
             if args.test:
-                with LocalModel(args.test) as client:
-                    organize("입고 절차\n\n검수표를 확인합니다.\n", client.classify)
+                probe_model(args.test)
                 print("로컬 모델의 시험 문장 정리와 응답 검증을 완료했습니다.")
             else:
                 print("\n".join(installed_models()))
@@ -139,7 +137,7 @@ def main(argv=None) -> int:
             print(f"{exc.code}  ·  {exc}", file=sys.stderr)
             return 1
         except OSError:
-            print("오프라인 실행 파일과 접근 권한을 확인하세요.", file=sys.stderr)
+            print("models 폴더와 Python 실행 권한을 확인하세요.", file=sys.stderr)
             return 1
     report = run(args)
     print(report_json(report).rstrip() if args.json else summary(report))

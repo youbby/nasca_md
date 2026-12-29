@@ -45,6 +45,46 @@ class DesktopTests(unittest.TestCase):
     def test_word(self):
         self.check_sample("docx", "word.md", "Word")
 
+    @unittest.skipUnless(os.environ.get("NASCA_MD_LLM_LIVE") == "1", "requires Qwen3 in models")
+    def test_batch_worker_order_for_office_then_qwen(self):
+        import subprocess
+
+        from nasca_md.batch import Options, convert_selected, scan_folder
+        from nasca_md.local_llm import DEFAULT_MODEL
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "업무"
+            folder.mkdir()
+            for ext in ("docx", "pptx"):
+                shutil.copyfile(EXAMPLES / f"sample.{ext}", folder / f"문서.{ext}")
+            docs = scan_folder(folder)
+            children = []
+            launch = subprocess.Popen
+
+            def trace(args, *pos, **kw):
+                if args[-1] == "--llm-worker":
+                    self.assertEqual([p.poll() for _, p in children], [0, 0])
+                    self.assertEqual(len(list((folder / "output/raw").glob("*.md"))), 2)
+                    self.assertFalse(list((folder / "output").glob("*.md")))
+                process = launch(args, *pos, **kw)
+                children.append((args[-1], process))
+                return process
+
+            options = Options(True, model=os.environ.get("NASCA_MD_MODEL", DEFAULT_MODEL))
+            with (
+                patch("nasca_md.history._history_dir", return_value=Path(tmp) / "history"),
+                patch("subprocess.Popen", side_effect=trace),
+            ):
+                results = list(convert_selected(folder, docs, options))
+            self.assertEqual([name for name, _ in children], ["--worker", "--worker", "--llm-worker"])
+            self.assertTrue(all(process.poll() == 0 for _, process in children))
+            self.assertEqual(len(results), 2)
+            for item in results:
+                self.assertTrue(item.report.ok, report_json(item.report))
+                self.assertEqual(item.raw.name, item.target.name)
+                self.assertNotEqual(item.raw, item.target)
+                self.assertTrue(item.raw.is_file() and item.target.is_file())
+
     def test_excel(self):
         self.check_sample("xlsx", "excel.md", "Excel")
 

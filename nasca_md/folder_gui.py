@@ -13,7 +13,7 @@ from tkinter import filedialog, font, messagebox, ttk
 from .batch import Options, Outcome, convert_selected, scan_folder
 from .diagnostics import summary
 from .history import HISTORY_WARNING, History, clear_history, load_history
-from .local_llm import DEFAULT_MODEL, installed_models
+from .local_llm import DEFAULT_MODEL, installed_models, probe_model
 from .model import Document, Stop
 from .theme import BLUE, ERROR, SELECTION, TAB, GridTree, icon, status_bar
 
@@ -48,6 +48,7 @@ class FolderPanel(ttk.Frame):
         self.clearing = False
         self.total = 0
         self.done = 0
+        self.step = ""
         self.approved = tk.BooleanVar(value=False)
         self.use_ocr = tk.BooleanVar(value=False)
         self.use_llm = tk.BooleanVar(value=True)
@@ -146,7 +147,7 @@ class FolderPanel(ttk.Frame):
             llm, text="로컬 LLM 정리", variable=self.use_llm, command=self._reset_approval,
         )
         self.llm_check.pack(side="left")
-        self.models = ttk.Combobox(llm, textvariable=self.model, values=(DEFAULT_MODEL,), width=19, state="readonly")
+        self.models = ttk.Combobox(llm, textvariable=self.model, values=(DEFAULT_MODEL,), width=35, state="readonly")
         self.models.pack(side="left", padx=5)
         self.models.bind("<<ComboboxSelected>>", lambda _: self._reset_approval())
         self.check_btn = ttk.Button(llm, text="모델 확인", command=self.check_models)
@@ -170,15 +171,20 @@ class FolderPanel(ttk.Frame):
         if self.busy:
             return
         self._reset_approval()
-        self.status.set("이 PC에 설치된 로컬 생성 모델을 확인합니다.")
+        self.stop.clear()
+        selected = self.model.get()
+        self.status.set("models 폴더의 Qwen3를 불러와 내장 시험 문장으로 정리를 확인합니다.")
 
         def check():
+            names = []
             try:
-                self.events.put(("models", installed_models(), ""))
+                names = installed_models()
+                probe_model(selected if selected in names else names[0], self.stop)
+                self.events.put(("models", names, ""))
             except Stop as exc:
-                self.events.put(("models", [], str(exc)))
+                self.events.put(("models", names, f"{exc.code}  ·  {exc}"))
             except OSError:
-                self.events.put(("models", [], "로컬 모델과 실행 파일의 접근 권한을 확인하세요."))
+                self.events.put(("models", names, "models 폴더와 Python 실행 권한을 확인하세요."))
 
         self._launch(check)
 
@@ -322,7 +328,7 @@ class FolderPanel(ttk.Frame):
         tag, stage, detail = "", "대기", ""
         selected = doc in self.selected
         if progress:
-            stage, tag = progress, "active" if progress not in ("순서 대기", "미처리") else ""
+            stage, tag = progress, "active" if progress not in ("순서 대기", "정리 대기", "미처리") else ""
         elif doc in self.outcomes:
             item = self.outcomes[doc]
             if item.skipped:
@@ -361,7 +367,7 @@ class FolderPanel(ttk.Frame):
         organize = self.use_llm.get()
         self.models.configure(state="readonly" if idle and organize else "disabled")
         self.llm_note.configure(text=(
-            "원문은 output\\raw, 정리본은 output에 저장합니다. 문구와 표를 유지합니다."
+            "원문을 output\\raw에 모두 저장한 뒤 Qwen이 정리합니다."
             if organize else "변환 원문만 output\\raw에 저장합니다. 나중에 같은 문서를 선택해 정리할 수 있습니다."
         ))
         self.confirm.configure(text=(
@@ -497,7 +503,8 @@ class FolderPanel(ttk.Frame):
         for doc in chosen:
             self.outcomes.pop(doc, None)
             self._paint(doc, "순서 대기")
-        self.status.set(f"선택한 문서 {self.total}개를 순서대로 처리합니다.")
+        self.step = ""
+        self.status.set(f"선택한 문서 {self.total}개의 원문을 먼저 확인합니다.")
 
         def run():
             results = list(declined)
@@ -507,6 +514,7 @@ class FolderPanel(ttk.Frame):
             for item in convert_selected(
                 self.folder, pending, options, stop=self.stop,
                 on_progress=lambda doc, status: self.events.put(("progress", doc, status)),
+                on_step=lambda phase, n, total: self.events.put(("step", phase, n, total)),
             ):
                 results.append(item)
                 self.events.put(("result", item))
@@ -553,35 +561,39 @@ class FolderPanel(ttk.Frame):
                     self.models.configure(values=names)
                     if self.model.get() not in names:
                         self.model.set(names[0])
-                    self.status.set(f"사용 가능한 로컬 모델 {len(names)}개    ·    선택 모델 {self.model.get()}")
-                else:
-                    self.status.set(error + "  정리를 끄면 원문만 변환할 수 있습니다.")
+                self.status.set(error or f"시험 문장 정리 성공    ·    {self.model.get()}    ·    모델 {len(names)}개")
             elif kind == "cleared":
                 docs, removed, self.history = data
                 for doc in self.docs if docs is None else docs:
                     self.outcomes.pop(doc, None)
                     self._paint(doc)
                 self.status.set(f"이력 {removed}건을 지웠습니다. 원본과 저장된 Markdown은 유지했습니다.")
+            elif kind == "step":
+                phase, index, count = data
+                self.step = f"{phase}    {index} / {count}"
+                self.bar.configure(maximum=count, value=index - 1)
             elif kind == "progress":
                 doc, status = data
                 self._paint(doc, status)
                 self.tree.see(self.rows[doc])
                 if not self.stop.is_set():
-                    self.status.set(f"{self.done + 1} / {self.total}    {status}    ·    {doc.path.relative_to(self.folder)}")
+                    self.status.set(f"{self.step}    {status}    ·    {doc.path.relative_to(self.folder)}")
             elif kind == "result":
                 item = data[0]
                 self.outcomes[item.document] = item
                 self.done += 1
-                self.bar.configure(value=self.done)
                 self._paint(item.document)
             elif kind == "summary":
                 results, self.history = data
+                self.bar.configure(maximum=self.total, value=self.done)
                 skipped = sum(r.skipped for r in results)
                 failed = sum(not r.report.ok for r in results)
                 fallback = sum(r.report.ok and "layout_fallback" in r.report.counts for r in results)
                 cleaned = sum(r.report.ok and not r.skipped and r.raw != r.target for r in results)
                 raw_only = sum(bool(r.raw and (not r.report.ok or r.target == r.raw)) for r in results)
                 text = f"정리 완료 {cleaned}개   ·   원문만 {raw_only}개   ·   실패·중지 {failed}개"
+                if self.stop.is_set():
+                    text = "작업 중지   ·   " + text
                 if skipped:
                     text += f"   ·   건너뜀 {skipped}개"
                 if fallback:

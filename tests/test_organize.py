@@ -12,7 +12,7 @@ from nasca_md import files, history
 from nasca_md.__main__ import main
 from nasca_md.batch import Options, convert_selected, scan_folder
 from nasca_md.history import load_history
-from nasca_md.local_llm import DEFAULT_MODEL
+from nasca_md.local_llm import DEFAULT_MODEL, LocalModel
 from nasca_md.md_jobs import destination
 from nasca_md.model import Report, Result, Stop
 from nasca_md.organize import organize
@@ -124,6 +124,123 @@ class WorkflowTests(unittest.TestCase):
     def previous(self):
         return load_history(self.root, self.docs).records[self.docs[0]]
 
+    def three_documents(self):
+        for name in ("다른팀/규정.docx", "신규/접수.ppt"):
+            file = self.root / name
+            file.parent.mkdir()
+            file.touch()
+        self.docs = scan_folder(self.root)
+        return self.docs
+
+    def test_all_selected_raw_files_are_verified_before_model_construction(self):
+        docs = self.three_documents()
+        steps, events = [], []
+
+        def read(path, **_):
+            events.append(("office", path))
+            return Result(self.payload.report, f"{path.stem}\n\n본문을 확인합니다.\n")
+
+        def model(*args):
+            events.append(("model", self.reader.call_count))
+            records = load_history(self.root, docs).records
+            self.assertEqual(len(records), 3)
+            for doc in docs:
+                record = records[doc]
+                self.assertEqual(record.state, "raw")
+                self.assertIn(doc.path.stem, record.raw.read_text(encoding="utf-8"))
+                self.assertFalse((self.output / record.raw.relative_to(self.output / "raw")).exists())
+            return LocalModel(*args)
+
+        self.reader.side_effect = read
+        with patch("nasca_md.batch.LocalModel", side_effect=model) as create:
+            results = list(convert_selected(
+                self.root, docs + docs, self.options, on_step=lambda *step: steps.append(step),
+            ))
+        self.assertEqual(events, [("office", d.path) for d in docs] + [("model", 3)])
+        self.assertEqual(steps, [(phase, i, 3) for phase in ("1단계 원문 변환", "2단계 Qwen 정리") for i in (1, 2, 3)])
+        self.assertEqual([r.document for r in results], docs)
+        self.assertTrue(all(r.report.ok and r.raw.is_file() and r.target != r.raw for r in results))
+        self.assertEqual(self.model.call_count, 3)
+        create.assert_called_once()
+
+    def test_retry_waits_for_fresh_conversions_and_skips_failed_and_completed_documents(self):
+        docs = self.three_documents()
+        list(convert_selected(self.root, docs[:1], Options(True, model=None)))
+        list(convert_selected(self.root, docs[1:2], self.options))
+        self.reader.reset_mock()
+        self.model.reset_mock()
+        self.reader.side_effect = PermissionError("private")
+        steps = []
+        results = list(convert_selected(
+            self.root, docs, self.options, on_step=lambda *s: steps.append(s),
+        ))
+        self.assertEqual([r.report.code for r in results], ["OK", "SKIPPED", "ACCESS_DENIED"])
+        self.assertEqual(self.reader.call_args.args[0], docs[2].path)
+        self.reader.assert_called_once()
+        self.model.assert_called_once()
+        self.assertEqual(steps[-1], ("2단계 Qwen 정리", 1, 1))
+        with patch("nasca_md.batch.LocalModel") as create:
+            results = list(convert_selected(self.root, docs, self.options))
+        self.assertEqual([r.report.code for r in results], ["SKIPPED", "SKIPPED", "ACCESS_DENIED"])
+        create.assert_not_called()
+
+    def test_stop_during_raw_pass_defers_model_and_resumes_from_saved_files(self):
+        docs = self.three_documents()
+        stop = Event()
+
+        def halt(doc, stage):
+            if doc == docs[1] and stage == "정리 대기":
+                stop.set()
+
+        with patch("nasca_md.batch.LocalModel") as create:
+            raw = list(convert_selected(self.root, docs, self.options, stop=stop, on_progress=halt))
+        self.assertEqual([r.document for r in raw], docs[:2])
+        self.assertTrue(all(r.report.ok and r.raw == r.target and r.raw.is_file() for r in raw))
+        create.assert_not_called()
+        self.assertEqual(self.reader.call_count, 2)
+        self.assertEqual([p.state for p in load_history(self.root, docs).records.values()], ["raw", "raw"])
+        stop.clear()
+        completed = list(convert_selected(self.root, docs, self.options, stop=stop))
+        self.assertEqual(self.reader.call_count, 3)
+        self.assertEqual(self.model.call_count, 3)
+        self.assertEqual([r.raw for r in completed[:2]], [r.raw for r in raw])
+        self.assertTrue(all(r.report.ok and r.target != r.raw for r in completed))
+
+    def test_stop_during_llm_pass_preserves_all_raw_files_and_pending_history(self):
+        docs = self.three_documents()
+        stop = Event()
+
+        def cancel(rows, context):
+            stop.set()
+            return classify(rows, context)
+
+        self.model.side_effect = cancel
+        partial = list(convert_selected(self.root, docs, self.options, stop=stop))
+        self.assertEqual(partial[0].report.code, "CANCELLED")
+        self.assertTrue(all(r.raw == r.target and r.raw.is_file() for r in partial))
+        self.assertEqual(len(partial), 3)
+        self.assertEqual(self.reader.call_count, 3)
+        self.assertEqual(self.model.call_count, 1)
+        self.model.side_effect = classify
+        completed = list(convert_selected(self.root, docs, self.options))
+        self.assertEqual(self.reader.call_count, 3)
+        self.assertTrue(all(r.report.ok and r.target != r.raw for r in completed))
+
+    def test_between_passes_recheck_both_document_and_same_size_raw_text(self):
+        docs = self.three_documents()
+
+        def edit(phase, index, _total):
+            if phase.startswith("2") and index == 1:
+                records = load_history(self.root, docs).records
+                records[docs[0]].raw.write_bytes(self.source.replace("CN20", "CN30").encode())
+                docs[1].path.write_bytes(b"source changed")
+
+        results = list(convert_selected(self.root, docs, self.options, on_step=edit))
+        self.assertEqual([r.report.code for r in results], ["CHANGED", "CHANGED", "OK"])
+        self.assertTrue(all(r.raw == r.target for r in results[:2]))
+        self.check.assert_called_once()
+        self.model.assert_called_once()
+
     def test_two_outputs_and_duplicate_policy(self):
         item = self.item()
         self.assertTrue(item.report.ok)
@@ -146,9 +263,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn(private, diag)
 
     def test_missing_model_retry_reuses_raw_and_skips_office(self):
-        self.check.side_effect = Stop("LLM_OFFLINE", "모델 확인 필요")
+        self.check.side_effect = Stop("LLM_LOAD", "모델 확인 필요")
         failed = self.item()
-        self.assertEqual(failed.report.code, "LLM_OFFLINE")
+        self.assertEqual(failed.report.code, "LLM_LOAD")
         self.assertEqual(failed.report.stage, "organize")
         self.assertEqual(failed.raw, self.raw)
         self.assertFalse(self.final.exists())

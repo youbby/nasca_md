@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
@@ -12,6 +13,10 @@ from .md_view import read_source
 from .model import Report, Result, Stop
 from .organize import check_stop, organize
 from .service import save_markdown
+
+
+def markdown_digest(text: str) -> bytes:
+    return hashlib.sha256(text.encode("utf-8")).digest()
 
 
 def save_raw(result: Result, output: Path, relative: Path) -> tuple[Report, Path | None, int]:
@@ -63,7 +68,7 @@ def save_single(
         with LocalModel(model, stop) as client:
             saved, final, _ = organize_saved(
                 raw, client, report=report, output=output, target=files.output_path(output, relative),
-                number=number, expected=result.markdown,
+                number=number, expected_digest=markdown_digest(result.markdown),
             )
         if not saved.ok:
             saved.warn("변환 원문은 output\\raw에 남아 있습니다. MD 뷰어에서 정리를 다시 시도하세요.")
@@ -84,19 +89,22 @@ def organize_saved(
     number: int = 1,
     progress: Callable[[str], None] | None = None,
     recheck: Callable[[], None] | None = None,
-    expected: str | None = None,
+    expected_digest: bytes | None = None,
 ) -> tuple[Report, Path | None, int]:
     """Read the approved source again and publish only a complete validated document."""
     report = Report(**report.public()) if report else Report("convert", format="md", ok=True)
     report.stage = "organize"
     source = source.absolute()
     try:
+        check_stop(model.stop)
+        if recheck:
+            recheck()
         if output is None or target is None:
             output, target = destination(source)
         root = output if source.is_relative_to(output) else source.parent
         text = read_source(source, root)
-        if expected is not None and text != expected:
-            raise Stop("CHANGED", "열어 둔 Markdown이 변경됐습니다. 다시 열고 정리하세요.")
+        if expected_digest is not None and markdown_digest(text) != expected_digest:
+            raise Stop("CHANGED", "정리 대기 중 Markdown이 변경됐습니다. 원문을 다시 확인하세요.")
         if progress:
             progress("모델 확인 중")
         model.check()

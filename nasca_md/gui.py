@@ -14,7 +14,7 @@ from .diagnostics import doctor, environment_text, summary
 from .folder_gui import FolderPanel
 from .history import HISTORY_WARNING, load_history, remember
 from .local_llm import LocalModel
-from .md_jobs import destination, organize_saved, save_single
+from .md_jobs import destination, markdown_digest, organize_saved, save_single
 from .model import IMAGES, OFFICE, Report, Result, Stop
 from .service import ROOT, analyze, save_markdown, save_report
 from .theme import (
@@ -257,7 +257,7 @@ class App:
         def work(_cancel):
             with LocalModel(name, stop) as client:
                 result, path, final_number = organize_saved(
-                    source, client, output=output, target=target, number=number, expected=expected,
+                    source, client, output=output, target=target, number=number, expected_digest=markdown_digest(expected),
                 )
             history = None
             if result.ok and match:
