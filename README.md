@@ -6,10 +6,17 @@
 
 ## 바로 실행하기
 
-1. [run.cmd](run.cmd)를 더블클릭합니다. 이 폴더에는 가상환경이 준비되어 있습니다. 오프라인 배포본은 압축을 푼 후 처음 실행하면 포함된 패키지를 설치합니다.
-2. **예제 선택**에서 [sample.docx](examples/sample.docx)를 선택하고 **조회 점검**을 누릅니다. 이 과정에서도 본문을 메모리에서 읽습니다. 화면과 진단 결과에는 본문 대신 글자 수와 구조가 표시됩니다.
+Git 저장소에는 `examples/`의 예제 원본과 변환 결과가 포함되지 않습니다. 저장소를 복제했다면 [설치 안내](#다른-pc에-설치)에 따라 가상환경을 준비하세요. 예제가 필요하면 맑은 고딕 글꼴이 설치된 PC에서 다음 명령으로 원본 4개를 생성합니다.
+
+```powershell
+& .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+& .\.venv\Scripts\python.exe .\tools\make_samples.py
+```
+
+1. [run.cmd](run.cmd)를 더블클릭합니다. 오프라인 배포본은 압축을 푼 후 처음 실행하면 포함된 패키지를 설치합니다.
+2. **예제 선택**에서 `examples/sample.docx`를 선택하고 **조회 점검**을 누릅니다. 이 과정에서도 본문을 메모리에서 읽습니다. 화면과 진단 결과에는 본문 대신 글자 수와 구조가 표시됩니다.
 3. 예제처럼 추출과 저장이 승인된 파일은 확인란을 체크한 뒤 **미리보기**를 누릅니다. **추출 원문**에서 텍스트를, **Markdown**에서 변환된 소스를 볼 수 있습니다. 원래 Office 화면을 재현하지는 않습니다.
-4. **Markdown 저장**에서 승인된 폴더와 새 `.md` 파일명을 지정합니다. 기존 파일은 덮어쓰지 않습니다. 저장 후 같은 사용자로 다시 읽어 UTF-8 바이트가 일치하는지 확인합니다.
+4. **Markdown 저장**에서 승인된 폴더와 새 `.md` 파일명을 지정합니다. 다음 단계의 읽기 예제에서는 `sample.docx`의 결과를 `examples/word.md`로 저장합니다. 기존 파일은 덮어쓰지 않습니다. 저장 후 같은 사용자로 다시 읽어 UTF-8 바이트가 일치하는지 확인합니다.
 5. 필요하면 **진단 JSON 저장**을 사용합니다. 확인란을 해제하거나 **지우기**를 누르면 직전 미리보기가 화면에서 사라집니다.
 
 ## 저장한 Markdown을 후속 Python 프로그램에서 읽기
@@ -36,12 +43,12 @@ markdown = read_markdown("examples/word.md")
 
 먼저 예제 파일로 Office 연결과 설치 상태를 확인하세요. 다음으로 보안 담당 부서가 승인한 **동일 내용의 NASCA 시험본**에 대해 같은 방식으로 조회합니다. 기존 업무 문서를 시험용으로 임의 복제할 필요가 없습니다.
 
-| 시험 파일 | 이 PC의 조회 결과 | 변환 예시 |
+| 시험 파일 | 이 PC의 조회 결과 | 변환 결과 파일명 |
 | --- | --- | --- |
-| [sample.docx](examples/sample.docx) | 본문 93자, 제목 2개, 문단 4개, 표 1개 | [word.md](examples/word.md) |
-| [sample.xlsx](examples/sample.xlsx) | 기본 옵션 38자, 표시 시트 2개, 표 2개, 표시 셀 13개 | [excel.md](examples/excel.md) |
-| [sample.pptx](examples/sample.pptx) | 본문 46자, 표시 슬라이드 2개, 표 1개, 그룹 도형 포함 | [powerpoint.md](examples/powerpoint.md) |
-| [sample.png](examples/sample.png) | 한국어 OCR 2줄, 20자 | [ocr.md](examples/ocr.md) |
+| `sample.docx` | 본문 93자, 제목 2개, 문단 4개, 표 1개 | `word.md` |
+| `sample.xlsx` | 기본 옵션 38자, 표시 시트 2개, 표 2개, 표시 셀 13개 | `excel.md` |
+| `sample.pptx` | 본문 46자, 표시 슬라이드 2개, 표 1개, 그룹 도형 포함 | `powerpoint.md` |
+| `sample.png` | 한국어 OCR 2줄, 20자 | `ocr.md` |
 
 - 두 파일의 진단 결과에서 `completed`와 `counts`를 비교하세요. 동일한 수치만으로 문구까지 같다고 판단할 수 없습니다. 승인을 받은 경우 미리보기로 원문과 대조하세요.
 - 일반 예제도 실패하면 Office 설치, 로그인, 사용 중인 창, 파일 상태부터 확인하세요. 보호 문서에서만 중단되면 실패 단계와 오류 번호를 보안 담당자에게 전달해 COM 사용 및 저장 위치 허용 여부, 공식 API나 프로그램 등록 가능성을 확인하세요.
@@ -115,6 +122,8 @@ python -m venv .venv
 ```
 
 ## 개발 및 회귀 테스트
+
+기본 테스트는 예제 파일 없이 실행할 수 있습니다. `NASCA_MD_LIVE=1`로 통합 테스트를 실행하려면 [위 표](#사내-검증-순서)의 원본 4개와 내용을 검토한 비교용 Markdown 4개를 표에 적힌 이름으로 `examples/`에 준비하세요.
 
 ```powershell
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -v
