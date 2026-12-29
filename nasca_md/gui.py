@@ -9,6 +9,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .diagnostics import doctor, environment_text, summary
+from .folder_gui import FolderPanel
 from .model import IMAGES, OFFICE, Report, Result, Stop
 from .service import ROOT, analyze, save_markdown, save_report
 
@@ -25,6 +26,14 @@ def styles(root: tk.Tk) -> None:
     style.configure("Panel.TLabel", background=PAPER)
     style.configure("Note.TLabel", foreground=MUTED, font=(FONT, 9))
     style.configure("Title.TLabel", font=(FONT, 18, "bold"))
+    style.configure("Count.TLabel", font=(FONT, 11, "bold"))
+    style.configure("Empty.TLabel", background=PAPER, foreground=MUTED, padding=8)
+    style.configure(
+        "Treeview", font=(FONT, 10), rowheight=max(30, round(root.winfo_fpixels("22p"))),
+        background=PAPER, fieldbackground=PAPER, borderwidth=0,
+    )
+    style.configure("Treeview.Heading", font=(FONT, 9, "bold"), background="#dce7eb", padding=(6, 7))
+    style.map("Treeview", background=[("selected", "#dff3ee")], foreground=[("selected", INK)])
     style.configure(
         "TButton",
         padding=(13, 7),
@@ -72,7 +81,7 @@ class App:
         self.approved = tk.BooleanVar(value=False)
         self.formulas = tk.BooleanVar(value=False)
         self.language = tk.StringVar(value="ko")
-        self.filename = tk.StringVar(value="DOCX, XLSX, PPTX 또는 PNG, JPG를 선택하세요.")
+        self.filename = tk.StringVar()
         self.status = tk.StringVar()
         self.info = doctor()
         self.has_examples = (ROOT / "examples").is_dir()
@@ -80,20 +89,27 @@ class App:
         if langs and "ko" not in langs:
             self.language.set(langs[0])
 
-        root.title("문서 변환 점검  ·  Office → Markdown")
+        root.title("Office → Markdown  ·  문서 변환")
         root.configure(bg=BG)
         styles(root)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        frame = ttk.Frame(root, padding=(24, 18, 24, 14))
-        frame.pack(fill="both", expand=True)
-        header = ttk.Frame(frame)
+        shell = ttk.Frame(root, padding=(20, 14, 20, 12))
+        shell.pack(fill="both", expand=True)
+        header = ttk.Frame(shell)
         header.pack(fill="x", pady=(0, 12))
-        ttk.Label(header, text="문서 변환 점검", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, text="Office COM   /   Windows OCR", style="Note.TLabel").pack(
+        ttk.Label(header, text="Office → Markdown", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="로컬 문서 변환", style="Note.TLabel").pack(
             side="left", padx=16, pady=(8, 0)
         )
         self.env_btn = ttk.Button(header, text="환경 정보", command=self.environment)
         self.env_btn.pack(side="right")
+
+        self.modes = ttk.Notebook(shell)
+        self.modes.pack(fill="both", expand=True)
+        self.folder_panel = FolderPanel(self.modes, self.info, self._folder_busy)
+        frame = ttk.Frame(self.modes, padding=(0, 10, 0, 0))
+        self.modes.add(self.folder_panel, text="폴더 변환")
+        self.modes.add(frame, text="개별 파일 점검")
 
         panel = ttk.Frame(frame, style="Panel.TFrame", padding=(16, 13))
         panel.pack(fill="x")
@@ -148,12 +164,15 @@ class App:
         ttk.Label(frame, textvariable=self.status, style="Note.TLabel").pack(anchor="w", pady=(10, 0))
         self.select(None)
         root.update_idletasks()
-        width = max(800, frame.winfo_reqwidth() + 12)
-        height = max(560, frame.winfo_reqheight())
+        width = max(830, shell.winfo_reqwidth() + 12)
+        height = max(560, shell.winfo_reqheight())
         root.minsize(min(width, root.winfo_screenwidth() - 32), min(height, root.winfo_screenheight() - 90))
         root.geometry(
             f"{min(width + 110, root.winfo_screenwidth() - 32)}x{min(height + 100, root.winfo_screenheight() - 90)}"
         )
+
+    def _folder_busy(self, busy: bool) -> None:
+        self.modes.tab(1, state="disabled" if busy else "normal")
 
     def _tab(self, name: str, code: bool = False) -> tk.Text:
         container = ttk.Frame(self.tabs, style="Panel.TFrame")
@@ -199,8 +218,8 @@ class App:
             title="접근이 허용된 문서 또는 이미지 선택",
             initialdir=str(ROOT / "examples") if sample else None,
             filetypes=[
-                ("지원 문서와 이미지", "*.docx *.xlsx *.pptx *.png *.jpg *.jpeg"),
-                ("Office 문서", "*.docx *.xlsx *.pptx"),
+                ("지원 문서와 이미지", "*.doc *.docx *.xlsx *.ppt *.pptx *.png *.jpg *.jpeg"),
+                ("Office 문서", "*.doc *.docx *.xlsx *.ppt *.pptx"),
                 ("이미지", "*.png *.jpg *.jpeg"),
             ],
         )
@@ -211,7 +230,7 @@ class App:
         self.path = path
         self.approved.set(False)
         self.formulas.set(False)
-        self.filename.set(str(path) if path else "DOCX, XLSX, PPTX 또는 PNG, JPG를 선택하세요.")
+        self.filename.set(str(path) if path else "DOC, DOCX, PPT, PPTX, XLSX 또는 PNG, JPG를 선택하세요.")
         self.file_entry.xview_moveto(1 if path else 0)
         self.formula_check.pack_forget()
         self.lang_label.pack_forget()
@@ -249,6 +268,7 @@ class App:
         self.refresh()
 
     def refresh(self) -> None:
+        self.modes.tab(0, state="disabled" if self.busy else "normal")
         ready = self.path is not None and not self.busy
         allowed = ready and self.approved.get()
         for control, enabled in (
@@ -353,7 +373,10 @@ class App:
                 )
 
     def close(self) -> None:
-        if self.busy:
+        if self.folder_panel.busy:
+            self.folder_panel.request_stop()
+            self.folder_panel.status.set("현재 작업이 끝난 후 창을 닫을 수 있습니다.")
+        elif self.busy:
             self.status.set("Office를 정리한 뒤 종료할 수 있습니다. 최대 대기 시간은 120초입니다.")
         else:
             self.root.destroy()

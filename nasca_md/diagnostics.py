@@ -13,10 +13,14 @@ COUNTS = {
     "headings": "제목",
     "paragraphs": "문단",
     "tables": "표",
+    "nested_tables": "표 안의 표",
     "cells": "표 칸",
     "sheets": "시트",
     "formulas": "수식",
     "slides": "슬라이드",
+    "split_slides": "좌우 분할",
+    "layout_ocr": "배치 OCR",
+    "ocr_splits": "OCR 확인 분할",
     "shapes": "도형",
     "lines": "인식 줄",
     "hidden_cells": "제외한 숨김 셀",
@@ -56,7 +60,7 @@ def doctor() -> dict:
         "os": platform.system(),
         "python": platform.python_version(),
         "pywin32": version,
-        "registered": {name: _registered(name) for name in OFFICE.values()},
+        "registered": {name: _registered(name) for name in dict.fromkeys(OFFICE.values())},
         "ocr_languages": available,
     }
 
@@ -66,8 +70,12 @@ def environment_text(info: dict) -> str:
         f"{info['os']}   ·   Python {info['python']}   ·   pywin32 {info['pywin32'] or '확인 불가'}",
         "    ".join(f"{name} {'등록됨' if ok else '미확인'}" for name, ok in info["registered"].items()),
         "Windows OCR 언어   " + (", ".join(info["ocr_languages"]) or "미설치 또는 확인 불가"),
-        "설치 정보만 확인했습니다. 문서를 열거나 변환 권한을 확인하지 않습니다.",
     ]
+    if not info["pywin32"]:
+        rows.append("Office 변환에는 run.py를 실행하는 Python에 requirements.txt의 pywin32가 필요합니다.")
+    if not info["ocr_languages"]:
+        rows.append("OCR에는 Python 3.11 이상, requirements.txt의 winrt 패키지와 Windows OCR 언어 팩이 필요합니다.")
+    rows.append("설치 정보만 확인했습니다. 문서를 열거나 변환 권한을 확인하지 않습니다.")
     return "\n".join(rows)
 
 

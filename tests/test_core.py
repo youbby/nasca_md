@@ -70,6 +70,22 @@ class OperationTests(unittest.TestCase):
         self.source = self.root / "고객사_123.docx"
         self.source.touch()
 
+    def test_missing_dependency_points_to_common_requirements_and_package(self):
+        for suffix, reader, package in (
+            (".doc", "nasca_md.office.read_office", "pywin32"),
+            (".pptx", "nasca_md.office.read_office", "pywin32"),
+            (".png", "nasca_md.ocr.read_image", "winrt"),
+        ):
+            with self.subTest(suffix=suffix), patch(reader, side_effect=ImportError("private/path")):
+                path = self.source.with_suffix(suffix)
+                path.touch()
+                result = process(path, "convert", True, False, "ko")
+                self.assertEqual(result.report.code, "MISSING_DEPENDENCY")
+                self.assertIn("requirements.txt", result.report.message)
+                self.assertIn(package, result.report.message)
+                self.assertNotIn("private/path", report_json(result.report))
+                self.assertEqual(result.markdown, "")
+
     def test_invalid_input_and_approval(self):
         with patch("nasca_md.office.read_office") as reader:
             for name, mode, approved, code in [

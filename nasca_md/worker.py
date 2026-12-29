@@ -11,12 +11,12 @@ from .markdown import Builder
 from .model import IMAGES, OFFICE, Report, Result, Stop
 
 
-def process(path: Path, mode: str, approved: bool, formulas: bool, language: str) -> Result:
+def process(path: Path, mode: str, approved: bool, formulas: bool, language: str, layout_dir=None) -> Result:
     report = Report(mode)
     try:
         ext = path.suffix.lower()
         if ext not in OFFICE and ext not in IMAGES:
-            raise Stop("UNSUPPORTED", "DOCX, XLSX, PPTX, PNG, JPG, JPEG만 지원합니다.")
+            raise Stop("UNSUPPORTED", "DOC, DOCX, PPT, PPTX, XLSX, PNG, JPG, JPEG만 지원합니다.")
         report.format = ext[1:]
         report.engine = OFFICE.get(ext, "Windows OCR")
         if mode not in {"probe", "preview", "convert"}:
@@ -25,6 +25,8 @@ def process(path: Path, mode: str, approved: bool, formulas: bool, language: str
             raise Stop("APPROVAL_REQUIRED", "본문 추출과 Markdown 저장이 승인된 파일에만 변환을 사용하세요.")
         if formulas and (ext != ".xlsx" or mode == "probe"):
             raise Stop("INVALID_FORMULAS", "수식 포함은 XLSX 미리보기 또는 변환에서만 지원합니다.")
+        if layout_dir is not None and (mode != "convert" or ext not in {".ppt", ".pptx"}):
+            raise Stop("INVALID_LAYOUT", "슬라이드 배치 OCR은 승인된 PPT, PPTX 변환에만 사용할 수 있습니다.")
         if not path.is_file() or path.name.startswith("~$") or ":" in path.name:
             raise Stop("INPUT", "원본 파일을 찾을 수 없거나 사용할 수 없는 파일입니다.")
         if path.resolve(strict=True).suffix.lower() != ext:
@@ -34,7 +36,10 @@ def process(path: Path, mode: str, approved: bool, formulas: bool, language: str
         if ext in OFFICE:
             from .office import read_office
 
-            read_office(path, out, formulas)
+            if layout_dir is None:
+                read_office(path, out, formulas)
+            else:
+                read_office(path, out, formulas, layout_dir=Path(layout_dir), language=language)
         else:
             from .ocr import read_image
 

@@ -7,7 +7,8 @@ from pathlib import Path
 
 from .markdown import Builder
 from .model import OFFICE, Report, Stop, error_numbers
-from .readers import read_excel, read_powerpoint, read_word
+from .powerpoint import read_powerpoint
+from .readers import read_excel, read_word
 
 COLLECTION = {"Word": "Documents", "Excel": "Workbooks", "PowerPoint": "Presentations"}
 
@@ -78,7 +79,7 @@ def _idle(app, collection) -> bool:
     return not app.Visible and not collection.Count and not app.ProtectedViewWindows.Count
 
 
-def _session(path: Path, builder: Builder, formulas: bool, dispatch) -> None:
+def _session(path: Path, builder: Builder, formulas: bool, dispatch, layout_dir=None, language="ko") -> None:
     report = builder.report
     engine = OFFICE[path.suffix.lower()]
     report.advance("connect")
@@ -106,7 +107,7 @@ def _session(path: Path, builder: Builder, formulas: bool, dispatch) -> None:
         elif engine == "Excel":
             read_excel(doc, builder, formulas)
         else:
-            read_powerpoint(doc, builder)
+            read_powerpoint(doc, builder, layout_dir, language)
         if not report.counts.get("characters"):
             raise Stop(
                 "NO_TEXT",
@@ -137,12 +138,12 @@ def _session(path: Path, builder: Builder, formulas: bool, dispatch) -> None:
                 raise cleanup_error
 
 
-def read_office(path: Path, builder: Builder, formulas: bool) -> None:
+def read_office(path: Path, builder: Builder, formulas: bool, *, layout_dir=None, language="ko") -> None:
     import pythoncom
     from win32com.client import DispatchEx
 
     pythoncom.CoInitialize()
     try:
-        _session(path, builder, formulas, DispatchEx)
+        _session(path, builder, formulas, DispatchEx, layout_dir, language)
     finally:
         pythoncom.CoUninitialize()

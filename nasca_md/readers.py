@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from .markdown import MAX_BLOCKS, MAX_CELLS, MAX_COLUMNS, Builder, check_size, clean
+from .markdown import (
+    MAX_BLOCKS,
+    MAX_CELLS,
+    MAX_CHARS,
+    MAX_COLUMNS,
+    MAX_TABLE_DEPTH,
+    Builder,
+    NestedCell,
+    check_size,
+    clean,
+)
 from .model import Stop
 
 
@@ -12,7 +22,7 @@ def _word_text(rng) -> str:
     return clean(rng.Text)
 
 
-def _word_grid(rows: dict[int, dict[int, tuple[float, str]]]) -> list[list[str]]:
+def _word_grid(rows: dict[int, dict[int, tuple[float, object]]]) -> list[list[object]]:
     """Word renumbers cells after horizontal merges, but skips vertical spans."""
     starts: set[float] = set()
     placed = []
@@ -56,21 +66,70 @@ def _word_grid(rows: dict[int, dict[int, tuple[float, str]]]) -> list[list[str]]
 
 
 def _word_table(table, out: Builder) -> None:
-    cells = table.Range.Cells
-    check_size(cells.Count, MAX_CELLS)
-    if table.Tables.Count:
-        raise Stop("NESTED_TABLE", "중첩된 Word 표를 발견했습니다. 내용 중복을 막기 위해 중단했습니다.")
-    uniform = table.Uniform
-    if not uniform:
-        out.report.warn("Word 병합 표는 셀 너비로 정렬했습니다. 복잡한 표는 미리보기로 열 위치를 확인하세요.")
-    rows: dict[int, dict[int, tuple[float, str]]] = {}
-    for cell in cells:
-        col = int(cell.ColumnIndex)
-        check_size(col, MAX_COLUMNS)
-        width = 1.0 if uniform else float(cell.Width)
-        row = rows.setdefault(int(cell.RowIndex), {})
-        row[col] = (width, _word_text(cell.Range))
-    out.table(_word_grid(rows))
+    # Bound the whole in-progress tree before Builder sees the completed grid.
+    cells_seen = out.report.counts.get("cells", 0)
+    characters = out.report.counts.get("characters", 0)
+
+    def text(rng):
+        nonlocal characters
+        value = _word_text(rng)
+        characters += len(value)
+        check_size(characters, MAX_CHARS)
+        return value
+
+    def cell_content(cell, depth):
+        rng = cell.Range
+        if not cell.Tables.Count:
+            return text(rng)
+        children = sorted(
+            ((t.Range.Start, t.Range.End, t) for t in cell.Tables if t.NestingLevel == depth + 1),
+            key=lambda entry: entry[0],
+        )
+        if not children:
+            raise Stop("TABLE_LAYOUT", "하위 표의 위치를 확인할 수 없습니다.")
+        parts = []
+        cursor = rng.Start
+        for start, end, child in children:
+            if not cursor <= start < end <= rng.End:
+                raise Stop("TABLE_LAYOUT", "하위 표의 범위가 셀을 벗어나거나 겹칩니다.")
+            # Word positions include hidden runs. Slicing Range.Text would lose
+            # those offsets and include the child's flattened text a second time.
+            if cursor < start:
+                segment = rng.Duplicate
+                segment.SetRange(cursor, start)
+                parts.append(text(segment))
+            parts.append(grid(child, depth + 1))
+            cursor = end
+        if cursor < rng.End:
+            segment = rng.Duplicate
+            segment.SetRange(cursor, rng.End)
+            parts.append(text(segment))
+        return NestedCell(parts)
+
+    def grid(current, depth):
+        nonlocal cells_seen
+        check_size(depth, MAX_TABLE_DEPTH)
+        cells = current.Range.Cells
+        cells_seen += cells.Count
+        check_size(cells_seen, MAX_CELLS)
+        nested = bool(current.Tables.Count)
+        uniform = current.Uniform
+        if not uniform:
+            out.report.warn("Word 병합 표는 셀 너비로 정렬했습니다. 복잡한 표는 미리보기로 열 위치를 확인하세요.")
+        rows = {}
+        for cell in cells:
+            if nested and cell.NestingLevel != depth:
+                continue
+            col = int(cell.ColumnIndex)
+            check_size(col, MAX_COLUMNS)
+            width = 1.0 if uniform else float(cell.Width)
+            row = rows.setdefault(int(cell.RowIndex), {})
+            if col in row:
+                raise Stop("TABLE_LAYOUT", "Word 표에서 같은 위치의 셀이 중복되었습니다.")
+            row[col] = (width, cell_content(cell, depth) if nested else text(cell.Range))
+        return _word_grid(rows)
+
+    out.table(grid(table, 1))
 
 
 def read_word(doc, out: Builder) -> None:
@@ -171,55 +230,3 @@ def read_excel(doc, out: Builder, formulas: bool) -> None:
             continue
         out.text(sheet.Name, level=1, kind="sheets", content=False)
         out.table(_sheet_rows(sheet, out, formulas))
-
-
-def _slide_table(table, out: Builder) -> None:
-    height, width = int(table.Rows.Count), int(table.Columns.Count)
-    check_size(width, MAX_COLUMNS)
-    check_size(height * width, MAX_CELLS)
-    out.table(
-        [
-            [table.Cell(r, c).Shape.TextFrame.TextRange.Text for c in range(1, width + 1)]
-            for r in range(1, height + 1)
-        ]
-    )
-
-
-def _slide_shapes(shapes, out: Builder, title_id=None, depth: int = 0) -> None:
-    check_size(depth, 16)
-    check_size(shapes.Count, MAX_BLOCKS)
-    for shape in sorted(shapes, key=lambda s: (s.Top, s.Left)):
-        if not shape.Visible or shape.Id == title_id:
-            continue
-        check_size(out.report.count("shapes"), MAX_BLOCKS)
-        if shape.Type == 6:  # msoGroup
-            _slide_shapes(shape.GroupItems, out, depth=depth + 1)
-        elif shape.HasTable:
-            _slide_table(shape.Table, out)
-        elif shape.HasTextFrame and shape.TextFrame.HasText:
-            text = shape.TextFrame.TextRange
-            for i in range(1, text.Paragraphs().Count + 1):
-                para = text.Paragraphs(i, 1)
-                marker = ""
-                if para.ParagraphFormat.Bullet.Visible:
-                    marker = "  " * max(0, int(para.IndentLevel) - 1) + "- "
-                out.text(para.Text, marker=marker)
-        else:
-            out.report.count("other_shapes")
-
-
-def read_powerpoint(doc, out: Builder) -> None:
-    check_size(doc.Slides.Count, MAX_BLOCKS)
-    for slide in doc.Slides:
-        if slide.SlideShowTransition.Hidden:
-            out.report.count("hidden_slides")
-            continue
-        title_id, title = None, ""
-        if slide.Shapes.HasTitle:
-            shape = slide.Shapes.Title
-            title_id = shape.Id
-            if shape.Visible and shape.HasTextFrame and shape.TextFrame.HasText:
-                title = clean(shape.TextFrame.TextRange.Text)
-        label = f"슬라이드 {slide.SlideIndex}" + (" · " if title else "")
-        out.text(title, label=label, level=1, kind="slides")
-        _slide_shapes(slide.Shapes, out, title_id)

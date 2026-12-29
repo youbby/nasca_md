@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 
 from .model import Report, Result, Stop
@@ -22,6 +24,7 @@ def analyze(
     formulas: bool = False,
     language: str = "ko",
     timeout: int = TIMEOUT,
+    layout_output: Path | None = None,
 ) -> Result:
     request = {
         "path": str(path.absolute()),
@@ -30,18 +33,29 @@ def analyze(
         "formulas": formulas,
         "language": language,
     }
-    # Keep document names out of process arguments and sensitive data off disk.
+    # Pass paths and document text through pipes, never process arguments.
     report = Report(mode, stage="start")
     try:
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / "run.py"), "--worker"],
-            cwd=ROOT,
-            check=False,
-            input=json.dumps(request).encode("utf-8"),
-            capture_output=True,
-            timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        if layout_output is not None and (
+            mode != "convert" or not approved or path.suffix.lower() not in {".ppt", ".pptx"}
+        ):
+            raise Stop("INVALID_LAYOUT", "슬라이드 배치 OCR은 승인된 PPT, PPTX 변환에만 사용할 수 있습니다.")
+        # The parent owns cleanup, including when a timed-out worker is killed.
+        workspace = (
+            tempfile.TemporaryDirectory(prefix=".slide-", dir=layout_output.absolute())
+            if layout_output is not None else nullcontext()
         )
+        with workspace as tmp:
+            request["layout_dir"] = tmp
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "run.py"), "--worker"],
+                cwd=ROOT,
+                check=False,
+                input=json.dumps(request).encode("utf-8"),
+                capture_output=True,
+                timeout=timeout,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         if proc.returncode:
             raise Stop("WORKER", "작업 프로세스가 종료되었습니다. Python 및 Office 환경을 확인하세요.")
         payload = json.loads(proc.stdout)

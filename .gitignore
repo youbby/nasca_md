@@ -8,8 +8,10 @@ wheelhouse/
 dist/
 output/
 /examples/
+*.doc
 *.docx
 *.xlsx
+*.ppt
 *.pptx
 *.png
 *.jpg

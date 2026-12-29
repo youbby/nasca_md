@@ -9,10 +9,31 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import run
+import setup_offline
 from nasca_md.service import ROOT, analyze
 
 
 class DirectScriptTests(unittest.TestCase):
+    def test_office_and_ocr_share_the_offline_requirements(self):
+        requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        for package in ("pywin32", "winrt-runtime", "winrt-Windows.Media.Ocr"):
+            self.assertIn(package + "==", requirements)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "wheelhouse").mkdir()
+            with (
+                patch.object(setup_offline, "__file__", str(root / "setup_offline.py")),
+                patch("setup_offline.sysconfig.get_config_var", return_value="cp314-win_amd64"),
+                patch("setup_offline.subprocess.run") as install,
+                patch("builtins.print"),
+            ):
+                install.return_value.returncode = 0
+                self.assertEqual(setup_offline.main(), 0)
+            args = install.call_args.args[0]
+            self.assertEqual(args[args.index("-r") + 1], str(root / "requirements.txt"))
+            self.assertIn("--no-index", args)
+            self.assertIn("--require-hashes", args)
+
     def test_no_arguments_launches_gui(self):
         gui = Mock()
         with (

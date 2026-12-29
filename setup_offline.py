@@ -39,7 +39,7 @@ def main() -> int:
             "--target",
             str(root / "vendor" / abi),
             "-r",
-            str(root / "requirements-offline.txt"),
+            str(root / "requirements.txt"),
         ],
         cwd=root,
         check=False,

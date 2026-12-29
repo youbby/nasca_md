@@ -1,1 +1,63 @@
-pywin32==312 ; sys_platform == "win32"
+# Windows desktop Office. Hashes cover the published Windows wheels by Python ABI and architecture.
+pywin32==312 ; sys_platform == "win32" \
+    --hash=sha256:772235332b5d1024c696f11cea1ae4be7930f0a8b894bb43db14e3f435f1ff7e \
+    --hash=sha256:5dbc35d2b5320dc07f25fa31269cfb767471002b17de5eb067d03da68c7cb2db \
+    --hash=sha256:3020656e34f1cf7faeb7bccd2b84653a607c6ff0c55ada85e6487d61716deabd \
+    --hash=sha256:17948aeadbdb091f0ced6ef0841620794e68327b94ee415571c1203594b7215c \
+    --hash=sha256:d11417d84412f859b722fad0841b3614459ed0047f7542d8362e77884f6b6e8a \
+    --hash=sha256:b2200a054ca6d6625c4842fc56a4976a4b47f96b73dbe5538c3f813a80359f47 \
+    --hash=sha256:dab4f65ac9c4e48400a2a0530c46c3c579cd5905ecd11b80692373915269208b \
+    --hash=sha256:b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc \
+    --hash=sha256:6017c58e12f6809fbb0555b75df144c2922a9ffd18e4b9b5afa863b6c1a9d950 \
+    --hash=sha256:7a27df850933d16a8eabfbaeb73d52b273e2da667f80d70b01a89d1f6828d02c \
+    --hash=sha256:c53e878d15a1c44788082bfe712a905433473aa38f86375b7cf8b45e3acbaaf9 \
+    --hash=sha256:59aba5d5940842075343a5ddc6b11f1cdf0d1567fe745290359dfbcc7c2eb831 \
+    --hash=sha256:a77a90fbb6881238d2ca9c6fd797b25817f3768fe78d214a90137ff055a75f5b \
+    --hash=sha256:a4dd3a848290ef724347b19f301045831d8e802fa4464f491b98b1e0a081432e \
+    --hash=sha256:9fce94568364e0155e6dfb781ac5d95903be8baf28670632beab1b523f300daa \
+    --hash=sha256:5c1fbe4a937a73ae9297384a3da38518cbc694c68ad8a809b2e19acd350f03ed \
+    --hash=sha256:c2f03a0f73f804a13c2735b99392b0cd426bb4f2c4d0178e5ac966a0f21618d5 \
+    --hash=sha256:a8597d28f267b39074aef51fa593530082b39cbe5a074226096857b1fed2dfb9 \
+    --hash=sha256:d620900033cc7531e50727c3c8333091df5dd3ffe6d68cdca38c03f5821408d5 \
+    --hash=sha256:dc90147579a905b8635e1b0ec6514967dcb07e6e0d9c42f1477feef14cac23bb \
+    --hash=sha256:02ebca0f0242b75292e218065004310d6a477407c09fa449bfe4f6022bc0c0fc
+
+# Local Windows OCR for images and optional PowerPoint layout analysis (Python 3.11+).
+typing_extensions==4.16.0 ; sys_platform == "win32" and python_version >= "3.11" \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+winrt-runtime==4.2.1 ; sys_platform == "win32" and python_version >= "3.11" \
+    --hash=sha256:27d0b45adbcddeb3949b5f19ac3b1533664a5b3748dd4a8ca2fd5cebebf5830f \
+    --hash=sha256:85ba6203ac77d553af16d2f1b49291c68455d0f82368398062773dc32dcebceb \
+    --hash=sha256:250f1ce8627f218fd7a450f04426d9c4ab2972237e0b47cf552fdce483b8d505 \
+    --hash=sha256:1537eb3fcc6b806e763dccba799c5a02766385db6e19aa2a8dec60be0675ff6c \
+    --hash=sha256:c4c82b8aace86435f833059d583679e5dfb55260328609ddb8a8ba26bd79036c \
+    --hash=sha256:b3d19ff89d585088b28835302e32fff4d41c8f05a3aedb393ca119a1caf5f0d2 \
+    --hash=sha256:9fc72129a9f2000fefe3aeaa03432c60631a7a5a766fb53a4ba1f3bf1b8179ac \
+    --hash=sha256:63c1105fd84c96e5db9757364333645d4f5cfe56907d40538a1bb3b19394c32c \
+    --hash=sha256:da9b2e9629fda87d85fe6182329e9198237f40c6f355bc830072db853c27ee15 \
+    --hash=sha256:8125fbc026783f8aa251e1bbeba54999b6a23e69dc4cedda2e97a9c43541b803 \
+    --hash=sha256:a74e160e7d6dce4f526fd8f8e9b1caef89c4bbd85635c86380900f09c604a701 \
+    --hash=sha256:7d513c7d6913640204dfb722a48333c0270f4d662baa3d548ce7f1f7714c3bbf \
+    --hash=sha256:b190496cde441d80b238878f760d958f7f65a21173a4faafc589b199f7b6b088 \
+    --hash=sha256:a098bbf9aa226427213cb65c2271a7973ea6e630acba191cbda5ade48be74caa \
+    --hash=sha256:7f1032ed4563a954520cda22510d5ad2c5be0e4223be1cff0f658010435106b6 \
+    --hash=sha256:ea34b6b9a19409225b0f798e16201a08c1eb48b132a18fb80b0b952ac4c0548e \
+    --hash=sha256:c2546d082c071cbf5d8eac6faf2189a4124b84b8d03efe5b2355aeb0eeaa5fca \
+    --hash=sha256:47fbf015d6582e78c60ca2017d53c12d4bff2beb70c59b75c55ed51d72155048 \
+    --hash=sha256:2fb89c1378b11a1e7688f3cab6b89b4a6dae3084a3201e799c74c15563875c1b \
+    --hash=sha256:8f85ca1f370477581c0084239d8a0d62c3ce36015a05a40c0c125846141f0124 \
+    --hash=sha256:c538be372db10a2864775acc5becb8e00c296d27a7e164ae6c3f2c11cd546697
+winrt-Windows.Foundation==4!10.0.28000.3231 ; sys_platform == "win32" and python_version >= "3.11" \
+    --hash=sha256:6ea26d3eba0a2ca7652f7aabb86d4d6887506a5ea2daad9c5784ee0359d4097d
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231 ; sys_platform == "win32" and python_version >= "3.11" \
+    --hash=sha256:a4bf6ec4f714c7feb00edb2bb3bd04231828eb81ae7a21ae50c19e3ad703f5a7
+winrt-Windows.Globalization==4!10.0.28000.3231 ; sys_platform == "win32" and python_version >= "3.11" \
+    --hash=sha256:7d88ababfc80f19bb12010b4713bbe828f23962601d45f7b7d5fea88894b10bc
+winrt-Windows.Graphics.Imaging==4!10.0.28000.3231 ; sys_platform == "win32" and python_version >= "3.11" \
+    --hash=sha256:302b8568c3b0a390754a5bc2c9d98f41173014833330d858da354181cf6ec0dd
+winrt-Windows.Media.Ocr==4!10.0.28000.3231 ; sys_platform == "win32" and python_version >= "3.11" \
+    --hash=sha256:a67c8587f9537f81a6f32e96bf2d16c4fe4905a975f3ebe49f18ac72e60f1766
+winrt-Windows.Storage==4!10.0.28000.3231 ; sys_platform == "win32" and python_version >= "3.11" \
+    --hash=sha256:436062b02231648c3a28d4f04aaffa90b992d95004be56db256d3c3f4658aa93
+winrt-Windows.Storage.Streams==4!10.0.28000.3231 ; sys_platform == "win32" and python_version >= "3.11" \
+    --hash=sha256:b6ac387a83520ee3c4f27ee728612c108751fcbeaa1af7cddc75e786ec8fe7c3

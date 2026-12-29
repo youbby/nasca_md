@@ -1,7 +1,8 @@
-"""Opt-in integration tests. Use only the bundled synthetic sample files."""
+"""Opt-in integration tests using locally generated synthetic samples."""
 
 import json
 import os
+import shutil
 import tempfile
 import time
 import unittest
@@ -51,6 +52,57 @@ class DesktopTests(unittest.TestCase):
 
     def test_ocr(self):
         self.check_sample("png", "ocr.md", "Windows OCR")
+
+    def test_folder_gui_converts_only_the_selected_relative_path(self):
+        from nasca_md.gui import App, tk
+
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        app = App(root)
+        panel = app.folder_panel
+        self.assertEqual(app.modes.index("current"), 0)
+
+        def wait_for_idle():
+            limit = time.monotonic() + 130
+            while panel.busy and time.monotonic() < limit:
+                root.update()
+                time.sleep(0.02)
+            self.assertFalse(panel.busy)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for team in ("A", "B"):
+                source = base / team / "설계" / "검토.docx"
+                source.parent.mkdir(parents=True)
+                shutil.copyfile(EXAMPLES / "sample.docx", source)
+            (base / "자료.xlsx").touch()
+            with patch("nasca_md.folder_gui.filedialog.askdirectory", return_value=tmp):
+                panel.browse_btn.invoke()
+            wait_for_idle()
+            self.assertEqual(len(panel.docs), 2)
+            self.assertFalse(panel.selected)
+            self.assertEqual(panel.tree.set("0", "name"), str(Path("A/설계/검토.docx")))
+            self.assertFalse((base / "output").exists())
+            panel.all_btn.invoke()
+            panel.confirm.invoke()
+            panel.tree.focus("0")
+            panel._space()
+            self.assertFalse(panel.approved.get())
+            self.assertIn("disabled", panel.convert_btn.state())
+            panel.confirm.invoke()
+            panel.convert_btn.invoke()
+            self.assertEqual(app.modes.tab(1, "state"), "disabled")
+            wait_for_idle()
+            target = base / "output" / "B" / "설계" / "검토.md"
+            self.assertEqual(list((base / "output").rglob("*.md")), [target])
+            self.assertEqual(target.read_text("utf-8"), (EXAMPLES / "word.md").read_text("utf-8"))
+            self.assertFalse(panel.approved.get())
+            self.assertEqual(app.modes.tab(1, "state"), "normal")
+            panel.reload_btn.invoke()
+            wait_for_idle()
+            self.assertEqual(len(panel.docs), 2)
+            self.assertFalse(panel.selected)
 
     def test_gui_preview_save_and_clear(self):
         from nasca_md.gui import App, tk

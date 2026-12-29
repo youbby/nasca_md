@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-OFFICE = {".docx": "Word", ".xlsx": "Excel", ".pptx": "PowerPoint"}
+FOLDER_FORMATS = {".doc": "Word", ".docx": "Word", ".ppt": "PowerPoint", ".pptx": "PowerPoint"}
+OFFICE = {**FOLDER_FORMATS, ".xlsx": "Excel"}
 IMAGES = {".png", ".jpg", ".jpeg"}
 STAGES = {
     "validate": "입력 확인",
@@ -100,9 +101,9 @@ class Report:
             self.code = "MISSING_DEPENDENCY"
             dependency = "필요한 패키지"
             if self.engine in OFFICE.values():
-                dependency = "Office용 pywin32"
+                dependency = "requirements.txt의 pywin32"
             elif self.engine == "Windows OCR":
-                dependency = "OCR용 winrt 패키지"
+                dependency = "requirements.txt의 winrt 패키지"
             self.message = f"현재 Python에서 {dependency}를 불러올 수 없습니다. README의 설치 안내를 확인하세요."
         else:
             self.code, self.message = "FAILED", HINTS[self.stage]
