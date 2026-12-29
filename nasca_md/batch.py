@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import stat
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
 from . import files
 from .history import HISTORY_WARNING, Previous, begin_tracking, load_history, remember
-from .model import FOLDER_FORMATS, Document, Report, Result, Stop
-from .service import TIMEOUT, analyze, save_markdown
+from .local_llm import DEFAULT_MODEL, LocalModel
+from .md_jobs import organize_saved, save_raw
+from .model import FOLDER_FORMATS, Document, Report, Stop
+from .service import TIMEOUT, analyze
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,7 @@ class Options:
     language: str = "ko"
     timeout: int = TIMEOUT
     reconvert: frozenset[Document] = frozenset()
+    model: str | None = DEFAULT_MODEL
 
 
 @dataclass
@@ -28,6 +32,7 @@ class Outcome:
     document: Document
     report: Report
     target: Path | None = None
+    raw: Path | None = None
 
     @property
     def skipped(self) -> bool:
@@ -72,23 +77,6 @@ def scan_folder(
     return sorted(docs, key=lambda doc: (str(doc.path).casefold(), str(doc.path)))
 
 
-def _directory(parent: Path, name: str) -> Path:
-    folder = parent / name
-    if files.is_link(folder):
-        raise Stop("OUTPUT_LINK", "출력 폴더가 연결된 경로입니다. 일반 폴더를 사용하세요.")
-    if folder.exists() and not folder.is_dir():
-        raise Stop("OUTPUT_DIR", "출력 폴더 위치에 같은 이름의 파일이 있습니다.")
-    folder.mkdir(exist_ok=True)
-    return folder
-
-
-def _destination(folder: Path, relative: Path) -> Path:
-    output = _directory(folder, "output")
-    for name in relative.parent.parts:
-        output = _directory(output, name)
-    return output
-
-
 def _input_path(doc: Document, folder: Path) -> Path:
     if not doc.path.is_relative_to(folder):
         raise Stop("OUTSIDE", "입력 폴더 밖의 문서는 처리할 수 없습니다.")
@@ -106,41 +94,54 @@ def _input_path(doc: Document, folder: Path) -> Path:
     return relative
 
 
-def _save_unique(result: Result, folder: Path, stem: str) -> tuple[Report, Path | None, int]:
-    original = folder / f"{stem}.md"
-    number = 1
-    while True:
-        target, number = files.available_output(original, number)
-        report = save_markdown(result, target)
-        if report.stage == "write" and report.code == "EXISTS":
-            number += 1  # another writer claimed this name before the exclusive open
-            continue
-        return report, target if report.ok or report.stage == "verify" else None, number
-
-
 def _convert(
-    doc: Document, folder: Path, options: Options, progress: Callable[[str], None], previous: Previous | None,
+    doc: Document, folder: Path, options: Options, progress: Callable[[str], None],
+    previous: Previous | None, model: LocalModel | None,
 ) -> Outcome:
     relative = _input_path(doc, folder)
+    output = folder / "output"
     if previous and previous.unchanged and doc not in options.reconvert:
-        return Outcome.skip(doc, previous.target)
-    output = _destination(folder, relative)
-    begin_tracking(folder)
-    use_ocr = options.layout_ocr and FOLDER_FORMATS[doc.path.suffix.lower()] == "PowerPoint"
-    progress("변환 중")
-    result = analyze(
-        doc.path, mode="convert", approved=options.approved, timeout=options.timeout,
-        layout_output=output if use_ocr else None, language=options.language,
+        if previous.complete(model is not None):
+            return Outcome.skip(doc, previous.target)
+        # A verified raw file already exists. Never re-open Office just to retry the LLM.
+        raw, number = previous.raw, previous.number
+        report = Report("convert", format=doc.path.suffix[1:].lower(), ok=True)
+        expected = None
+        progress("원문 재사용")
+    else:
+        raw = files.output_path(output, relative, raw=True)
+        files.ensure_parent(output, raw)
+        begin_tracking(folder)
+        use_ocr = options.layout_ocr and FOLDER_FORMATS[doc.path.suffix.lower()] == "PowerPoint"
+        progress("변환 중")
+        result = analyze(
+            doc.path, mode="convert", approved=options.approved, timeout=options.timeout,
+            layout_output=raw.parent if use_ocr else None, language=options.language,
+        )
+        if not result.report.ok:
+            return Outcome(doc, result.report)
+        progress("원문 저장 중")
+        _input_path(doc, folder)
+        report, raw, number = save_raw(result, output, relative)
+        if not report.ok:
+            return Outcome(doc, report, raw)
+        if not remember(folder, doc, number):
+            report.warn(HISTORY_WARNING)
+        if model is None:
+            report.message = "변환 원문을 output\\raw에 저장하고 확인했습니다."
+            return Outcome(doc, report, raw, raw)
+        expected = result.markdown
+
+    report, target, final_number = organize_saved(
+        raw, model, report=report, output=output, target=files.output_path(output, relative), number=number,
+        progress=progress, recheck=lambda: _input_path(doc, folder), expected=expected,
     )
-    if not result.report.ok:
-        return Outcome(doc, result.report)
-    progress("저장 확인 중")
-    # Ensure the selected snapshot still matches after a long Office job.
-    _input_path(doc, folder)
-    report, target, number = _save_unique(result, _destination(folder, relative), doc.path.stem)
-    if report.ok and not remember(folder, doc, number):
-        report.warn(HISTORY_WARNING)
-    return Outcome(doc, report, target)
+    if report.ok:
+        if not remember(folder, doc, number, final_number):
+            report.warn(HISTORY_WARNING)
+    else:
+        report.warn("변환 원문은 유지했습니다. 같은 문서를 선택하면 정리를 다시 시도할 수 있습니다.")
+    return Outcome(doc, report, target or raw, raw)
 
 
 def convert_selected(
@@ -157,11 +158,16 @@ def convert_selected(
     if not 1 <= options.timeout <= 3600:
         raise Stop("TIMEOUT_RANGE", "시간 제한은 1~3600초로 설정하세요.")
     folder = folder.absolute()
-    seen = set()
     chosen = tuple(selected)
     # Consult verified history again at the start of a job. A result may have
     # been saved by another job since the selection was displayed.
     prior = load_history(folder, chosen, discover=False)
+    with LocalModel(options.model, stop) if options.model is not None else nullcontext() as model:
+        yield from _run(chosen, folder, options, prior.records, model, stop, on_progress)
+
+
+def _run(chosen, folder, options, previous, model, stop, on_progress):
+    seen = set()
     for doc in chosen:
         if stop is not None and stop.is_set():
             return
@@ -174,7 +180,7 @@ def convert_selected(
                 on_progress(current, status)
 
         try:
-            outcome = _convert(doc, folder, options, progress, prior.records.get(doc))
+            outcome = _convert(doc, folder, options, progress, previous.get(doc), model)
         except Exception as exc:  # noqa: BLE001 - isolate a failed document and hide native messages
             report = Report("convert")
             report.fail(exc)

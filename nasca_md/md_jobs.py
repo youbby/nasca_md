@@ -1,0 +1,134 @@
+"""Verified raw and organized Markdown files for folder jobs and standalone retries."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from threading import Event
+
+from . import files
+from .local_llm import LocalModel
+from .md_view import read_source
+from .model import Report, Result, Stop
+from .organize import check_stop, organize
+from .service import save_markdown
+
+
+def save_raw(result: Result, output: Path, relative: Path) -> tuple[Report, Path | None, int]:
+    """Pick one sequence number free in both trees. The raw file is created first."""
+    raw = files.output_path(output, relative, raw=True)
+    final = files.output_path(output, relative)
+    files.ensure_parent(output, raw)
+    number = 1
+    while True:
+        target, number = files.available_output(raw, number)
+        if not files.crosses_link(output, final.parent):
+            _, free = files.available_output(final, number)
+            if free != number:
+                number = free
+                continue
+        report = save_markdown(result, target)
+        if report.stage == "write" and report.code == "EXISTS":
+            number += 1
+            continue
+        return report, target if report.ok or report.stage == "verify" else None, number
+
+
+def destination(source: Path) -> tuple[Path, Path]:
+    """Keep subfolders under output/raw. Standalone MD files use a sibling output folder."""
+    source = source.absolute()
+    for folder in source.parents:
+        if folder.name.casefold() == "raw" and folder.parent.name.casefold() == "output":
+            return folder.parent, files.output_path(folder.parent, source.relative_to(folder))
+    for folder in source.parents:
+        if folder.name.casefold() == "output":
+            return folder, files.output_path(folder, source.relative_to(folder))
+    output = source.parent / "output"
+    return output, output / source.name
+
+
+def save_single(
+    result: Result, source: Path, model: str | None, stop: Event | None = None,
+) -> tuple[Report, Path | None]:
+    """Store a single preview or CLI conversion without creating folder history."""
+    output = source.absolute().parent / "output"
+    relative = Path(source.name)
+    try:
+        report, raw, number = save_raw(result, output, relative)
+        if not report.ok:
+            return report, None
+        if model is None:
+            report.message = "변환 원문을 output\\raw에 저장하고 확인했습니다."
+            return report, raw
+        with LocalModel(model, stop) as client:
+            saved, final, _ = organize_saved(
+                raw, client, report=report, output=output, target=files.output_path(output, relative),
+                number=number, expected=result.markdown,
+            )
+        if not saved.ok:
+            saved.warn("변환 원문은 output\\raw에 남아 있습니다. MD 뷰어에서 정리를 다시 시도하세요.")
+        return saved, final if saved.ok else raw
+    except (OSError, ValueError, Stop) as exc:
+        report = Report("convert", stage="write")
+        report.fail(exc)
+        return report, None
+
+
+def organize_saved(
+    source: Path,
+    model: LocalModel,
+    *,
+    report: Report | None = None,
+    output: Path | None = None,
+    target: Path | None = None,
+    number: int = 1,
+    progress: Callable[[str], None] | None = None,
+    recheck: Callable[[], None] | None = None,
+    expected: str | None = None,
+) -> tuple[Report, Path | None, int]:
+    """Read the approved source again and publish only a complete validated document."""
+    report = Report(**report.public()) if report else Report("convert", format="md", ok=True)
+    report.stage = "organize"
+    source = source.absolute()
+    try:
+        if output is None or target is None:
+            output, target = destination(source)
+        root = output if source.is_relative_to(output) else source.parent
+        text = read_source(source, root)
+        if expected is not None and text != expected:
+            raise Stop("CHANGED", "열어 둔 Markdown이 변경됐습니다. 다시 열고 정리하세요.")
+        if progress:
+            progress("모델 확인 중")
+        model.check()
+        result = organize(text, model.classify, stop=model.stop, progress=progress)
+        report.count("llm_chunks", result.chunks)
+        report.count("llm_changes", result.changes)
+        check_stop(model.stop)
+        if recheck:
+            recheck()
+        if read_source(source, root) != text:
+            raise Stop("CHANGED", "정리 중 변환 원문이 변경됐습니다. 정리본을 저장하지 않았습니다.")
+        report.advance("write")
+        if progress:
+            progress("정리본 저장 중")
+        files.ensure_parent(output, target)
+        while True:
+            path, number = files.available_output(target, number)
+            check_stop(model.stop)
+            saved = save_markdown(Result(report, result.markdown), path)
+            if saved.stage == "write" and saved.code == "EXISTS":
+                number += 1
+                continue
+            if saved.ok:
+                if not result.chunks:
+                    saved.message = "바꿀 일반 본문이 없어 기존 표와 문서 구조를 그대로 저장했습니다."
+                elif not result.changes:
+                    saved.message = "로컬 LLM이 문서 구조를 확인했습니다. 기존 구조를 유지했습니다."
+                else:
+                    saved.message = "로컬 LLM으로 문서 구조를 정리하고 저장된 내용을 확인했습니다."
+            return saved, path if saved.ok or saved.stage == "verify" else None, number
+    except UnicodeDecodeError:
+        report.fail(Stop("INVALID_UTF8", "UTF-8로 저장된 Markdown 파일을 선택하세요."))
+    except (ValueError, OSError, Stop) as exc:
+        report.fail(exc)
+    return report, None, 0

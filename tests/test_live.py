@@ -63,6 +63,8 @@ class DesktopTests(unittest.TestCase):
         app = App(root)
         panel = app.folder_panel
         self.assertEqual(app.modes.index("current"), 0)
+        self.assertTrue(panel.use_llm.get())
+        panel.llm_check.invoke()  # This suite only needs Office and Windows OCR.
 
         def wait_for_idle():
             limit = time.monotonic() + 130
@@ -95,7 +97,7 @@ class DesktopTests(unittest.TestCase):
             panel.convert_btn.invoke()
             self.assertEqual(app.modes.tab(1, "state"), "disabled")
             wait_for_idle()
-            target = base / "output" / "B" / "설계" / "검토.md"
+            target = base / "output" / "raw" / "B" / "설계" / "검토.md"
             self.assertEqual(list((base / "output").rglob("*.md")), [target])
             self.assertEqual(target.read_text("utf-8"), (EXAMPLES / "word.md").read_text("utf-8"))
             self.assertFalse(panel.approved.get())
@@ -117,7 +119,7 @@ class DesktopTests(unittest.TestCase):
             wait_for_idle()
             self.assertEqual(len(panel.docs), 2)
             self.assertFalse(panel.selected)
-            self.assertEqual(panel.tree.set("1", "stage"), "변환됨")
+            self.assertEqual(panel.tree.set("1", "stage"), "원문 저장됨")
             panel.tree.focus("1")
             with patch("nasca_md.folder_gui.messagebox.showinfo") as details:
                 panel._details()
@@ -139,7 +141,7 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(confirm.call_args.kwargs["default"], "no")
             wait_for_idle()
             self.assertEqual(panel.tree.set("1", "stage"), "건너뜀")
-            self.assertEqual(panel.tree.set("0", "stage"), "완료")
+            self.assertEqual(panel.tree.set("0", "stage"), "원문 저장")
             self.assertEqual(len(list((base / "output").rglob("*.md"))), 2)
             panel.select([panel.docs[1]])
             panel.confirm.invoke()

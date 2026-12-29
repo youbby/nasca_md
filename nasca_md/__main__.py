@@ -1,4 +1,4 @@
-"""Usage: python run.py [gui | doctor | probe FILE | convert FILE -o OUT --approved]."""
+"""Desktop UI and local diagnostics, conversion and Markdown organization commands."""
 
 from __future__ import annotations
 
@@ -8,8 +8,11 @@ import sys
 from pathlib import Path
 
 from .diagnostics import doctor, environment_text, summary
-from .files import check_output
+from .files import check_output, ensure_parent
+from .local_llm import DEFAULT_MODEL, LocalModel, installed_models
+from .md_jobs import organize_saved, save_single
 from .model import Report, Stop
+from .organize import organize
 from .service import (
     TIMEOUT,
     analyze,
@@ -25,6 +28,15 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("gui", help="폴더 변환, 개별 파일 점검, MD 뷰어 탭 열기")
     env = commands.add_parser("doctor", help="설치 정보 확인")
     env.add_argument("--json", action="store_true", help="JSON으로 출력")
+    models = commands.add_parser("models", help="오프라인 생성 모델 확인")
+    models.add_argument("--test", metavar="MODEL", help="지정한 모델로 내장 시험 문장 정리")
+    clean = commands.add_parser("organize", help="기존 Markdown 파일을 로컬 모델로 정리")
+    clean.add_argument("input", type=Path, help="output/raw 안의 변환 원문 또는 승인된 .md 파일")
+    clean.add_argument("--model", default=DEFAULT_MODEL, help=f"로컬 모델 이름 (기본 {DEFAULT_MODEL})")
+    clean.add_argument("--approved", action="store_true", help="로컬 모델 처리와 저장이 승인된 경우 지정")
+    clean.add_argument("--timeout", type=int, default=180, help="구간별 응답 제한 시간(초)")
+    clean.add_argument("--report", type=Path, help="진단 결과를 새 .json 파일로 저장")
+    clean.add_argument("--json", action="store_true", help="진단 결과만 JSON으로 출력")
     for name, description in (
         ("probe", "본문 조회 점검, 내용 저장 없음"),
         ("convert", "승인된 파일을 Markdown으로 변환"),
@@ -36,9 +48,12 @@ def parser() -> argparse.ArgumentParser:
         cmd.add_argument("--timeout", type=int, default=TIMEOUT, help="대기 제한 시간(초)")
         cmd.add_argument("--lang", default="ko", help="Windows OCR 언어(기본 ko)")
         if name == "convert":
-            cmd.add_argument("-o", "--output", type=Path, required=True, help="새 .md 파일")
+            storage = cmd.add_mutually_exclusive_group()
+            storage.add_argument("-o", "--output", type=Path, help="LLM 없이 직접 저장할 새 .md 파일")
+            storage.add_argument("--raw-only", action="store_true", help="output/raw에 변환 원문만 저장")
+            storage.add_argument("--model", help=f"정리할 로컬 모델 (기본 {DEFAULT_MODEL})")
             cmd.add_argument(
-                "--approved", action="store_true", help="본문 추출 및 Markdown 저장이 승인된 경우 지정"
+                "--approved", action="store_true", help="본문 추출, 선택한 로컬 처리 및 저장이 승인된 경우 지정"
             )
             cmd.add_argument("--formulas", action="store_true", help="Excel 수식도 표시")
             cmd.add_argument(
@@ -49,13 +64,30 @@ def parser() -> argparse.ArgumentParser:
 
 
 def run(args: argparse.Namespace) -> Report:
+    layout_output = None
     try:
         if not 1 <= args.timeout <= 3600:
             raise Stop("TIMEOUT_RANGE", "시간 제한은 1~3600초로 설정하세요.")
+        if args.command == "organize":
+            if not args.approved:
+                raise Stop("APPROVAL_REQUIRED", "정리와 저장이 허용된 문서에만 --approved를 지정하세요.")
+            with LocalModel(args.model, timeout=args.timeout) as client:
+                report, _, _ = organize_saved(args.input, client)
+                return report
         if args.command == "convert":
             if not args.approved:
                 raise Stop("APPROVAL_REQUIRED", "본문 추출과 저장이 허용된 문서에만 --approved를 지정하세요.")
-            check_output(args.output, ".md")
+            if args.output:
+                check_output(args.output, ".md")
+            if args.layout_ocr:
+                if args.output:
+                    layout_output = args.output.parent
+                elif args.input.is_file() and args.input.suffix.lower() in (".ppt", ".pptx"):
+                    output = args.input.absolute().parent / "output"
+                    layout_output = output / "raw"
+                    ensure_parent(output, layout_output / args.input.name)
+                else:
+                    raise Stop("INVALID_LAYOUT", "슬라이드 배치 OCR은 승인된 PPT, PPTX 파일에만 사용할 수 있습니다.")
     except (OSError, ValueError, Stop) as exc:
         report = Report(args.command)
         report.fail(exc)
@@ -67,10 +99,13 @@ def run(args: argparse.Namespace) -> Report:
         formulas=getattr(args, "formulas", False),
         language=args.lang,
         timeout=args.timeout,
-        layout_output=args.output.parent if getattr(args, "layout_ocr", False) else None,
+        layout_output=layout_output,
     )
     if args.command == "convert" and result.report.ok:
-        return save_markdown(result, args.output)
+        if args.output:
+            return save_markdown(result, args.output)
+        model = None if args.raw_only else args.model or DEFAULT_MODEL
+        return save_single(result, args.input, model)[0]
     return result.report
 
 
@@ -91,6 +126,21 @@ def main(argv=None) -> int:
         info = doctor()
         print(json.dumps(info, indent=2) if args.json else environment_text(info))
         return 0 if info["pywin32"] and any(info["registered"].values()) else 1
+    if args.command == "models":
+        try:
+            if args.test:
+                with LocalModel(args.test) as client:
+                    organize("입고 절차\n\n검수표를 확인합니다.\n", client.classify)
+                print("로컬 모델의 시험 문장 정리와 응답 검증을 완료했습니다.")
+            else:
+                print("\n".join(installed_models()))
+            return 0
+        except Stop as exc:
+            print(f"{exc.code}  ·  {exc}", file=sys.stderr)
+            return 1
+        except OSError:
+            print("오프라인 실행 파일과 접근 권한을 확인하세요.", file=sys.stderr)
+            return 1
     report = run(args)
     print(report_json(report).rstrip() if args.json else summary(report))
     if args.report:

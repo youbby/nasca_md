@@ -20,8 +20,9 @@ MODES = {"read": "읽기", "md": "MD 원문", "html": "HTML 코드"}
 
 
 class MarkdownViewer(ttk.Frame):
-    def __init__(self, parent, output: Path, family: str):
+    def __init__(self, parent, output: Path, family: str, on_organize=None):
         super().__init__(parent)
+        self.on_organize = on_organize
         self.output = output.absolute()
         self.path: Path | None = None
         self.source = self.html = ""
@@ -67,6 +68,9 @@ class MarkdownViewer(ttk.Frame):
         self.open_btn.pack(side="left")
         self.nav_btn = ttk.Button(bar, text="내비게이션", command=self.toggle_navigation)
         self.nav_btn.pack(side="left", padx=3)
+        self.organize_btn = ttk.Button(bar, text="로컬 LLM 정리", command=self.on_organize, style="Main.TButton")
+        if self.on_organize:
+            self.organize_btn.pack(side="left", padx=3)
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=4)
         ttk.Label(bar, text="연결 폴더").pack(side="left", padx=4)
         self.refresh_btn = ttk.Button(bar, text="목록 새로고침", command=lambda: self.refresh(reload_current=True))
@@ -162,7 +166,7 @@ class MarkdownViewer(ttk.Frame):
         self.text.bind("<Control-MouseWheel>", lambda e: self.zoom(1 if e.delta > 0 else -1))
         pack_scrolled(self.text)
         self.hint = ttk.Label(self.text, style="Empty.TLabel", justify="center", anchor="center")
-        self.controls = (self.close_btn, self.prev_btn, self.next_btn, self.minus, self.reset_zoom, self.plus,
+        self.controls = (self.organize_btn, self.close_btn, self.prev_btn, self.next_btn, self.minus, self.reset_zoom, self.plus,
                          self.search, self.view_btn, self.raw_btn, self.html_btn, self.copy_btn, self.save_btn)
 
     def _cancel(self, name):
@@ -244,11 +248,13 @@ class MarkdownViewer(ttk.Frame):
         for depth, part in enumerate(relative.parts[:-1]):
             current /= part
             if current not in self.nodes:
+                raw = depth == 0 and part.casefold() == "raw"
+                label = part + "  ·  변환 원문" if raw else part
                 self.nodes[current] = self.tree.insert(
-                    parent, "end", text=part, image=self.icons["folder"], tags=("directory",),
-                    open=self.filter_active or self.opened.get(current, depth == 0),
+                    parent, "end", text=label, image=self.icons["folder"], tags=("directory",),
+                    open=self.filter_active or self.opened.get(current, depth == 0 and not raw),
                 )
-                width = max(width, measure(part) + 16 * (depth + 1) + 34)
+                width = max(width, measure(label) + 16 * (depth + 1) + 34)
             parent = self.nodes[current]
         iid = self.tree.insert(parent, "end", text=path.name, image=self.icons["md"])
         self.paths[iid] = path
@@ -333,6 +339,8 @@ class MarkdownViewer(ttk.Frame):
             self.tree.see(iid)
 
     def _selected(self, _event=None):
+        if "organize" in self.jobs:
+            return
         selection = self.tree.selection()
         if selection and (path := self.paths.get(selection[0])) and path != self.path:
             self.open_file(path, linked=True)

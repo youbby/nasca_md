@@ -8,8 +8,13 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from . import files
+from .batch import Outcome
 from .diagnostics import doctor, environment_text, summary
 from .folder_gui import FolderPanel
+from .history import HISTORY_WARNING, load_history, remember
+from .local_llm import LocalModel
+from .md_jobs import destination, organize_saved, save_single
 from .model import IMAGES, OFFICE, Report, Result, Stop
 from .service import ROOT, analyze, save_markdown, save_report
 from .theme import (
@@ -30,11 +35,13 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.busy = False
+        self.organizing = None
+        self.saving = None
         self.path: Path | None = None
         self.saved_path: Path | None = None
         self.result: Result | None = None
         self.report: Report | None = None
-        self.messages: queue.SimpleQueue[Result] = queue.SimpleQueue()
+        self.messages: queue.SimpleQueue[Result | tuple[Report, Path | None]] = queue.SimpleQueue()
         self.approved = tk.BooleanVar(value=False)
         self.formulas = tk.BooleanVar(value=False)
         self.language = tk.StringVar(value="ko")
@@ -55,7 +62,7 @@ class App:
         self.modes.pack(fill="both", expand=True)
         self.folder_panel = FolderPanel(self.modes, self.info, self._folder_busy, self.open_result)
         frame = ttk.Frame(self.modes)
-        self.viewer = MarkdownViewer(self.modes, ROOT / "output", FONT)
+        self.viewer = MarkdownViewer(self.modes, ROOT / "output", FONT, self.organize_document)
         for page, title, glyph in (
             (self.folder_panel, "폴더 변환", "folder"),
             (frame, "개별 파일 점검", "inspect"),
@@ -104,10 +111,11 @@ class App:
             actions, text="조회 점검", style="Main.TButton", command=lambda: self.start("probe")
         )
         self.preview_btn = ttk.Button(actions, text="미리보기", command=lambda: self.start("preview"))
-        self.save_btn = ttk.Button(actions, text="Markdown 저장", command=self.save)
+        self.pair_btn = ttk.Button(actions, text="원문·정리본 저장", command=self.save_pair)
+        self.save_btn = ttk.Button(actions, text="직접 저장…", command=self.save)
         self.view_btn = ttk.Button(actions, text="저장본 보기", command=lambda: self.open_result(self.saved_path, False))
         self.report_btn = ttk.Button(actions, text="진단 JSON 저장", command=self.export_report)
-        for button in (self.probe_btn, self.preview_btn, self.save_btn, self.view_btn):
+        for button in (self.probe_btn, self.preview_btn, self.pair_btn, self.save_btn, self.view_btn):
             button.pack(side="left", padx=(0, 8))
         self.report_btn.pack(side="right")
         self.progress = ttk.Progressbar(frame, mode="indeterminate")
@@ -211,6 +219,77 @@ class App:
             self.modes.select(self.viewer)
             self.viewer.open_file(path, linked=linked)
 
+    def organize_document(self):
+        viewer, panel = self.viewer, self.folder_panel
+        if self.organizing is not None:
+            self.organizing.set()
+            viewer.status.set("정리를 중지하고 있습니다. 변환 원문은 유지됩니다.")
+            return
+        if not viewer.path or not viewer.source or self.busy or panel.busy:
+            return
+        source, expected = viewer.path, viewer.source
+        name = panel.model.get()
+        output, target = destination(source)
+        folder = panel.folder
+        match = next(((doc, p) for doc, p in panel.history.records.items() if p.raw == source and p.unchanged), None)
+        number = 1
+        if match:
+            doc, previous = match
+            output = folder / "output"
+            target = files.output_path(output, doc.path.relative_to(folder))
+            number = previous.number
+        if not messagebox.askyesno(
+            "로컬 LLM 정리",
+            f"{source.name}\n\n이 PC의 {name} 모델로 제목, 목록, 문단을 정리할까요?\n"
+            f"저장 폴더    {target.parent}\n\n원문과 기존 파일은 유지합니다. 승인된 문서에만 사용하세요.",
+            parent=self.root, default=messagebox.NO,
+        ):
+            return
+        stop = self.organizing = threading.Event()
+        for index in (0, 1):
+            self.modes.tab(index, state="disabled")
+        controls = (viewer.tree, viewer.close_btn, viewer.open_btn, viewer.refresh_btn)
+        for widget in controls:
+            widget.state(["disabled"])
+        viewer.organize_btn.configure(text="정리 중지")
+        viewer.status.set(f"로컬 LLM으로 문서 구조를 정리합니다.    ·    {name}")
+
+        def work(_cancel):
+            with LocalModel(name, stop) as client:
+                result, path, final_number = organize_saved(
+                    source, client, output=output, target=target, number=number, expected=expected,
+                )
+            history = None
+            if result.ok and match:
+                if not remember(folder, doc, number, final_number):
+                    result.warn(HISTORY_WARNING)
+                history = load_history(folder, panel.docs, discover=False)
+            return result, path, history
+
+        def finish(data, error):
+            self.organizing = None
+            for index in (0, 1):
+                self.modes.tab(index, state="normal")
+            for widget in controls:
+                widget.state(["!disabled"])
+            viewer.organize_btn.configure(text="로컬 LLM 정리")
+            if error:
+                viewer.status.set(error)
+                return
+            result, path, history = data
+            if not result.ok:
+                viewer.status.set(f"{result.code}  ·  {result.message}")
+                return
+            if history:
+                panel.history = history
+                panel.outcomes[doc] = Outcome(doc, result, path, source)
+                panel._paint(doc)
+                panel.refresh()
+            viewer.refresh()
+            viewer.open_file(path, linked=path.is_relative_to(viewer.output))
+
+        viewer._background("organize", work, finish)
+
     def _tab(self, name: str, code: bool = False) -> tk.Text:
         container = ttk.Frame(self.tabs, style="Panel.TFrame")
         self.tabs.add(container, text=name)
@@ -294,7 +373,7 @@ class App:
             title + "\n\n"
             "1. 조회 점검으로 본문을 읽을 수 있는지 확인합니다. 내용은 표시하거나 저장하지 않습니다.\n"
             "2. 추출과 저장이 승인된 경우에만 위 항목을 체크하고 미리보기를 실행합니다.\n"
-            "3. 결과를 확인한 뒤 승인된 위치에 새 Markdown 파일로 저장합니다.\n\n"
+            "3. 원문·정리본 저장은 원본 옆 output에 저장합니다. 직접 저장은 원문만 원하는 위치에 저장합니다.\n\n"
             "진단 JSON에는 문서명, 경로, 본문이 포함되지 않습니다.",
         )
         self.status.set("조회 성공만으로 사내 변환 권한을 판단할 수 없습니다.")
@@ -313,6 +392,7 @@ class App:
             (self.formula_check, allowed),
             (self.probe_btn, ready),
             (self.preview_btn, allowed),
+            (self.pair_btn, self.saving is not None or (allowed and self.result and self.result.markdown)),
             (self.save_btn, allowed and self.result and self.result.markdown),
             (self.view_btn, allowed and self.saved_path),
             (self.report_btn, self.report and not self.busy),
@@ -351,12 +431,21 @@ class App:
 
     def poll(self) -> None:
         try:
-            self.result = self.messages.get_nowait()
+            response = self.messages.get_nowait()
         except queue.Empty:
             self.root.after(90, self.poll)
             return
         self.progress.stop()
         self.busy = False
+        if isinstance(response, tuple):
+            report, self.saved_path = response
+            self.saving = None
+            self.pair_btn.configure(text="원문·정리본 저장")
+            self.show_report(report)
+            if self.saved_path:
+                self._set(self.diag, summary(report) + f"\n\n저장본    {self.saved_path}")
+            return
+        self.result = response
         self.show_report(self.result.report)
         if self.result.markdown:
             self._set(self.raw, self.result.plain)
@@ -371,6 +460,40 @@ class App:
         self._set(self.diag, summary(report))
         self.tabs.select(0)
         self.status.set(report.message)
+
+    def save_pair(self) -> None:
+        if self.saving is not None:
+            self.saving.set()
+            self.status.set("정리를 중지하고 있습니다. 저장된 변환 원문은 유지됩니다.")
+            return
+        if self.busy or not self.path or not self.result or not self.approved.get() or not self.result.markdown:
+            return
+        source, result = self.path, self.result
+        name = self.folder_panel.model.get()
+        if not messagebox.askyesno(
+            "원문·정리본 저장",
+            f"변환 원문을 저장하고 이 PC의 {name} 모델로 정리할까요?\n\n"
+            f"변환 원문    {source.parent / 'output' / 'raw'}\n정리본    {source.parent / 'output'}",
+            parent=self.root, default=messagebox.NO,
+        ):
+            return
+        stop = self.saving = threading.Event()
+        self.busy = True
+        self.refresh()
+        self.pair_btn.configure(text="정리 중지")
+        self.progress.start(15)
+        self.status.set("변환 원문 저장 후 로컬 모델로 정리합니다.")
+
+        def work():
+            try:
+                self.messages.put(save_single(result, source, name, stop))
+            except Exception as exc:  # noqa: BLE001 - always restore the UI without exposing text
+                report = Report("convert", stage="organize")
+                report.fail(exc)
+                self.messages.put((report, None))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(90, self.poll)
 
     def save(self) -> None:
         if not self.path or not self.result or not self.approved.get() or not self.result.markdown:
@@ -409,7 +532,11 @@ class App:
                 )
 
     def close(self) -> None:
-        if self.folder_panel.busy:
+        if self.organizing is not None:
+            self.organize_document()
+        elif self.saving is not None:
+            self.save_pair()
+        elif self.folder_panel.busy:
             self.folder_panel.request_stop()
             self.folder_panel.status.set("현재 작업이 끝난 후 창을 닫을 수 있습니다.")
         elif self.busy:

@@ -26,8 +26,8 @@ class FolderTests(unittest.TestCase):
         local = patch("nasca_md.history._history_dir", return_value=self.root / "local")
         local.start()
         self.addCleanup(local.stop)
-        self.output = self.root / "output"
-        self.options = Options(approved=True)
+        self.output = self.root / "output" / "raw"
+        self.options = Options(approved=True, model=None)
 
     def make(self, name):
         path = self.root / name
@@ -69,7 +69,7 @@ class FolderTests(unittest.TestCase):
     def test_only_explicit_selection_preserves_tree_and_existing_files(self):
         for name in ["A/분류/보고서.doc", "B/분류/보고서.docx", "A/제외.ppt", "미선택.pptx"]:
             self.make(name)
-        existing = self.make("output/A/분류/보고서.md")
+        existing = self.make("output/raw/A/분류/보고서.md")
         selected = [d for d in scan_folder(self.root) if d.path.stem == "보고서"]
         with patch("nasca_md.batch.analyze", side_effect=success) as read:
             results = list(convert_selected(self.root, selected + selected, self.options))
@@ -88,7 +88,7 @@ class FolderTests(unittest.TestCase):
             self.make("같은 이름." + ext)
         docs = scan_folder(self.root)
         with patch("nasca_md.batch.analyze", side_effect=success) as read:
-            results = list(convert_selected(self.root, docs, Options(True, layout_ocr=True)))
+            results = list(convert_selected(self.root, docs, Options(True, layout_ocr=True, model=None)))
         self.assertEqual(len({r.target for r in results}), 4)
         for call in read.call_args_list:
             self.assertEqual(call.kwargs["layout_output"], self.output if ".ppt" in call.args[0].suffix else None)
@@ -154,7 +154,7 @@ class FolderTests(unittest.TestCase):
 
         with (
             patch("nasca_md.batch.analyze", side_effect=success),
-            patch("nasca_md.batch.save_markdown", side_effect=compete),
+            patch("nasca_md.md_jobs.save_markdown", side_effect=compete),
         ):
             item = next(convert_selected(self.root, scan_folder(self.root), self.options))
         self.assertTrue(item.report.ok)

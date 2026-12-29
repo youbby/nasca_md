@@ -69,6 +69,33 @@ def numbered_path(path: Path, number: int) -> Path:
     return path if number == 1 else path.with_name(f"{path.stem} ({number}){path.suffix}")
 
 
+def output_path(output: Path, relative: Path, *, raw: bool = False, number: int = 1) -> Path:
+    """Keep the raw namespace separate even for an input directory named 'raw'."""
+    if relative.anchor or ".." in relative.parts or not relative.name:
+        raise Stop("OUTSIDE", "입력 폴더 안의 파일을 선택하세요.")
+    path = relative.with_suffix(".md")
+    if raw:
+        output /= "raw"
+    elif len(path.parts) > 1 and path.parts[0].lstrip("_").casefold() == "raw":
+        path = Path("_" + path.parts[0], *path.parts[1:])
+    return numbered_path(output / path, number)
+
+
+def ensure_parent(output: Path, target: Path) -> None:
+    """Create only real directories between the output root and the selected destination."""
+    relative = target.parent.relative_to(output)
+    if ".." in relative.parts:
+        raise Stop("OUTSIDE", "지정한 출력 폴더 안에 저장하세요.")
+    current = output.parent
+    for name in (output.name, *relative.parts):
+        current /= name
+        if is_link(current):
+            raise Stop("OUTPUT_LINK", "출력 폴더가 연결된 경로입니다. 일반 폴더를 사용하세요.")
+        if current.exists() and not current.is_dir():
+            raise Stop("OUTPUT_DIR", "출력 폴더 위치에 같은 이름의 파일이 있습니다.")
+        current.mkdir(exist_ok=True)
+
+
 def available_output(path: Path, start: int = 1) -> tuple[Path, int]:
     """Suggest a free name. Only the exclusive open in write_new reserves it."""
     number = start

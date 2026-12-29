@@ -21,6 +21,7 @@ STAGES = {
     "render": "Markdown 생성",
     "write": "Markdown 저장",
     "verify": "저장 결과 확인",
+    "organize": "로컬 LLM 정리",
     "worker": "작업 응답 대기",
 }
 HINTS = {
@@ -35,6 +36,7 @@ HINTS = {
     "render": "Markdown을 생성할 수 없습니다.",
     "write": "저장 권한, 경로, 사내 반출 정책을 확인하세요.",
     "verify": "저장한 파일을 다시 읽어 확인하지 못했습니다.",
+    "organize": "로컬 모델과 변환 원문의 상태를 확인하세요.",
     "worker": "작업 프로세스와 Office 창을 확인하세요.",
 }
 

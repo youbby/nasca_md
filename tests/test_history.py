@@ -36,7 +36,7 @@ class HistoryTests(unittest.TestCase):
         return path
 
     def run_batch(self, docs, reconvert=()):
-        options = Options(approved=True, reconvert=frozenset(reconvert))
+        options = Options(approved=True, reconvert=frozenset(reconvert), model=None)
         return list(convert_selected(self.root, docs, options))
 
     def test_repeat_skips_office_and_explicit_reconvert_numbers_the_target(self):
@@ -48,7 +48,7 @@ class HistoryTests(unittest.TestCase):
         before = first.target.read_bytes()
         again = scan_folder(self.root)
         history = load_history(self.root, again)
-        self.assertEqual(history.records[again[0]].state, "current")
+        self.assertEqual(history.records[again[0]].state, "raw")
         self.assertTrue(self.run_batch(again)[0].skipped)
         self.assertEqual(self.read.call_count, 1)
         forced = self.run_batch(again, again)[0]
@@ -91,7 +91,7 @@ class HistoryTests(unittest.TestCase):
         snapshots = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         other = self.root / "A"
         other_docs = scan_folder(other)
-        list(convert_selected(other, other_docs, Options(approved=True)))
+        list(convert_selected(other, other_docs, Options(approved=True, model=None)))
         self.assertEqual(clear_history(self.root, docs[:1]), 1)
         view = load_history(self.root, docs)
         self.assertEqual(set(view.records), set(docs[1:]))

@@ -22,6 +22,8 @@ COUNTS = {
     "layout_ocr": "배치 OCR",
     "layout_fallback": "배치 OCR 중단",
     "ocr_splits": "OCR 확인 분할",
+    "llm_chunks": "LLM 처리 구간",
+    "llm_changes": "구조 정리",
     "shapes": "도형",
     "lines": "인식 줄",
     "hidden_cells": "제외한 숨김 셀",

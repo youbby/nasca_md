@@ -17,7 +17,7 @@ from nasca_md.md_view import (
     read_source,
     table_lines,
 )
-from nasca_md.model import Report, Stop
+from nasca_md.model import Report, Result, Stop
 
 
 class OutputNavigationTests(unittest.TestCase):
@@ -243,6 +243,123 @@ class ViewerTabTests(unittest.TestCase):
         self.assertFalse(view.source)
         self.assertIsNone(view.path)
         self.assertFalse((second / "output").exists())
+
+    def test_folder_model_selection_raw_retry_from_viewer_and_history(self):
+        panel, view = self.panel, self.viewer
+        self.assertTrue(panel.use_llm.get())
+        self.assertIn("disabled", view.organize_btn.state())
+        original = self.base / "문서" / "관리.docx"
+        original.parent.mkdir()
+        original.touch()
+        panel.load_folder(self.base)
+        self.wait_idle()
+        panel.all_btn.invoke()
+        panel.confirm.invoke()
+        with patch("nasca_md.folder_gui.installed_models", return_value=["test:2b"]):
+            panel.check_btn.invoke()
+            self.wait_idle()
+        self.assertEqual(panel.model.get(), "test:2b")
+        self.assertFalse(panel.approved.get())
+        panel.confirm.invoke()
+        source = "입고 안내\n\n품번 X-101을 확인합니다.\n"
+        report = Report("convert", stage="render")
+        report.succeed("ok")
+        with (
+            patch("nasca_md.batch.analyze", return_value=Result(report, source)) as read,
+            patch("nasca_md.local_llm.LocalModel.check", side_effect=Stop("LLM_MODEL", "모델 없음")),
+        ):
+            panel.convert_btn.invoke()
+            self.wait_idle()
+        read.assert_called_once()
+        raw = self.base / "output/raw/문서/관리.md"
+        target = self.base / "output/문서/관리.md"
+        self.assertEqual(panel.tree.set("0", "stage"), "정리 실패")
+        self.assertEqual(panel._target(panel.docs[0]), raw)
+        self.assertFalse(target.exists())
+        self.app.open_result(raw)
+        self.wait_idle()
+        self.assertEqual(view.path, raw)
+        with (
+            patch("nasca_md.gui.messagebox.askyesno", return_value=False),
+            patch("nasca_md.local_llm.LocalModel.check") as check,
+        ):
+            view.organize_btn.invoke()
+            check.assert_not_called()
+        with (
+            patch("nasca_md.gui.messagebox.askyesno", return_value=True),
+            patch("nasca_md.local_llm.LocalModel.check"),
+            patch("nasca_md.local_llm.LocalModel.classify", return_value={"1": "제목", "2": "본문"}),
+            patch("nasca_md.batch.analyze", side_effect=AssertionError("Office was re-opened")),
+        ):
+            view.organize_btn.invoke()
+            self.assertEqual(self.app.modes.tab(0, "state"), "disabled")
+            self.wait_idle()
+        self.assertEqual(self.app.modes.tab(0, "state"), "normal")
+        self.assertEqual(view.path, target)
+        self.assertEqual(set(view.paths.values()), {raw, target})
+        self.assertEqual(view.source, "# " + source)
+        self.assertEqual(raw.read_bytes(), source.encode())
+        self.assertEqual(panel.history.records[panel.docs[0]].target, target)
+        self.assertTrue(panel._unchanged(panel.docs[0]))
+        self.assertEqual(panel.tree.set("0", "stage"), "정리 완료")
+
+    def test_single_preview_saves_both_versions(self):
+        app = self.app
+        app.modes.select(1)
+        path = self.base / "시험.docx"
+        path.touch()
+        app.select(path)
+        app.confirm.invoke()
+        report = Report("preview", stage="render")
+        report.succeed("ok")
+        source = "관리 지침\n\n허용 수량은 20대입니다.\n"
+        app.result = Result(report, source)
+        app.refresh()
+        with (
+            patch("nasca_md.gui.messagebox.askyesno", return_value=True),
+            patch("nasca_md.local_llm.LocalModel.check"),
+            patch("nasca_md.local_llm.LocalModel.classify", return_value={"1": "제목", "2": "본문"}),
+        ):
+            app.pair_btn.invoke()
+            self.assertTrue(app.busy)
+            deadline = time.monotonic() + 6
+            while app.busy and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(0.01)
+        self.assertFalse(app.busy)
+        self.assertFalse(self.errors)
+        self.assertTrue(app.report.ok)
+        self.assertEqual(app.saved_path, self.base / "output/시험.md")
+        self.assertEqual(app.saved_path.read_bytes(), ("# " + source).encode())
+        self.assertEqual((self.base / "output/raw/시험.md").read_bytes(), source.encode())
+
+    def test_cancel_viewer_llm_while_classifying(self):
+        view = self.viewer
+        doc = self.base / "기존.md"
+        doc.write_bytes("원본 한 줄".encode())
+        self.app.open_result(doc, linked=False)
+        self.wait_idle()
+        started, resume = Event(), Event()
+
+        def classify(rows, _):
+            started.set()
+            resume.wait(4)
+            return dict.fromkeys(rows, "제목")
+
+        with (
+            patch("nasca_md.gui.messagebox.askyesno", return_value=True),
+            patch("nasca_md.local_llm.LocalModel.check"),
+            patch("nasca_md.local_llm.LocalModel.classify", side_effect=classify),
+        ):
+            view.organize_btn.invoke()
+            self.assertTrue(started.wait(2))
+            view.organize_btn.invoke()
+            resume.set()
+            self.wait_idle()
+        self.assertEqual(view.path, doc)
+        self.assertIn("CANCELLED", view.status.get())
+        self.assertEqual(list(self.base.rglob("*.md")), [doc])
+        self.assertNotIn("disabled", view.open_btn.state())
 
     def test_refresh_after_external_changes_and_invalid_file(self):
         view = self.viewer

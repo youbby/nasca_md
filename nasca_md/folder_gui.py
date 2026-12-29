@@ -13,11 +13,14 @@ from tkinter import filedialog, font, messagebox, ttk
 from .batch import Options, Outcome, convert_selected, scan_folder
 from .diagnostics import summary
 from .history import HISTORY_WARNING, History, clear_history, load_history
+from .local_llm import DEFAULT_MODEL, installed_models
 from .model import Document, Stop
 from .theme import BLUE, ERROR, SELECTION, TAB, GridTree, icon, status_bar
 
 IDLE = "하위 폴더를 포함해 DOC · DOCX · PPT · PPTX 파일을 찾습니다."
-HISTORY_LABELS = {"current": "변환됨", "existing": "기존 결과", "changed": "원본 변경", "missing": "결과 없음"}
+HISTORY_LABELS = {
+    "current": "변환됨", "existing": "기존 결과", "changed": "원본 변경", "missing": "결과 없음", "raw": "원문 저장됨",
+}
 
 
 def _file_version(size: int, modified: int) -> str:
@@ -47,8 +50,10 @@ class FolderPanel(ttk.Frame):
         self.done = 0
         self.approved = tk.BooleanVar(value=False)
         self.use_ocr = tk.BooleanVar(value=False)
+        self.use_llm = tk.BooleanVar(value=True)
+        self.model = tk.StringVar(value=DEFAULT_MODEL)
         self.input_name = tk.StringVar(value="입력 폴더와 모든 하위 폴더를 검색합니다.")
-        self.output_name = tk.StringVar(value="입력 폴더 안의 output에 하위 폴더 구조를 유지합니다.")
+        self.output_name = tk.StringVar(value="정리본은 output, 변환 원문은 output\\raw에 하위 폴더 구조를 유지합니다.")
         self.status = tk.StringVar(value=IDLE)
         self.count = tk.StringVar()
         self.languages = info["ocr_languages"]
@@ -135,6 +140,19 @@ class FolderPanel(ttk.Frame):
         ttk.Separator(panel, orient="vertical").pack(side="left", fill="y", padx=5)
         self.note = ttk.Label(panel, style="Note.TLabel", width=20)
         self.note.pack(side="left", fill="x", expand=True)
+        llm = ttk.Frame(self, style="Tools.TFrame")
+        llm.pack(fill="x")
+        self.llm_check = ttk.Checkbutton(
+            llm, text="로컬 LLM 정리", variable=self.use_llm, command=self._reset_approval,
+        )
+        self.llm_check.pack(side="left")
+        self.models = ttk.Combobox(llm, textvariable=self.model, values=(DEFAULT_MODEL,), width=19, state="readonly")
+        self.models.pack(side="left", padx=5)
+        self.models.bind("<<ComboboxSelected>>", lambda _: self._reset_approval())
+        self.check_btn = ttk.Button(llm, text="모델 확인", command=self.check_models)
+        self.check_btn.pack(side="left")
+        self.llm_note = ttk.Label(llm, style="Note.TLabel", width=18)
+        self.llm_note.pack(side="left", fill="x", expand=True, padx=7)
         row = ttk.Frame(self, padding=(5, 3))
         row.pack(fill="x")
         self.confirm = ttk.Checkbutton(
@@ -147,6 +165,22 @@ class FolderPanel(ttk.Frame):
         self.stop_btn.pack(side="right", padx=4)
         self.bar = ttk.Progressbar(row, mode="determinate")
         self.bar.pack(fill="x", expand=True, padx=6, pady=8)
+
+    def check_models(self):
+        if self.busy:
+            return
+        self._reset_approval()
+        self.status.set("이 PC에 설치된 로컬 생성 모델을 확인합니다.")
+
+        def check():
+            try:
+                self.events.put(("models", installed_models(), ""))
+            except Stop as exc:
+                self.events.put(("models", [], str(exc)))
+            except OSError:
+                self.events.put(("models", [], "로컬 모델과 실행 파일의 접근 권한을 확인하세요."))
+
+        self._launch(check)
 
     def choose(self):
         name = filedialog.askdirectory(
@@ -176,7 +210,7 @@ class FolderPanel(ttk.Frame):
 
     def _target(self, doc):
         if result := self.outcomes.get(doc):
-            return result.target if result.report.ok else None
+            return result.target if result.report.ok else result.raw
         if (previous := self.history.records.get(doc)) and previous.state != "missing":
             return previous.target
         return None
@@ -206,8 +240,10 @@ class FolderPanel(ttk.Frame):
         doc = self.docs[int(iid)]
         if item := self.outcomes.get(doc):
             body = summary(item.report)
-            if item.target:
-                body += f"\n\n변환본    {item.target.relative_to(self.folder)}"
+            if item.raw:
+                body += f"\n\n변환 원문    {item.raw.relative_to(self.folder)}"
+            if item.target and item.target != item.raw:
+                body += f"\n\n저장 파일    {item.target.relative_to(self.folder)}"
         elif prior := self.history.records.get(doc):
             body = f"{HISTORY_LABELS[prior.state]}\n\n현재 원본    {_file_version(doc.size, doc.modified)}"
             if prior.modified is not None:
@@ -215,6 +251,8 @@ class FolderPanel(ttk.Frame):
             else:
                 body += "\n이전 버전의 결과로 추정합니다. 파일명과 수정 시각을 비교했습니다."
             body += f"\n\n결과 경로    {prior.target.relative_to(self.folder)}"
+            if prior.raw and prior.raw != prior.target:
+                body += f"\n변환 원문    {prior.raw.relative_to(self.folder)}"
         else:
             return "break"
         messagebox.showinfo(str(doc.path.relative_to(self.folder)), body, parent=self)
@@ -247,7 +285,7 @@ class FolderPanel(ttk.Frame):
 
     def _unchanged(self, doc):
         previous = self.history.records.get(doc)
-        return bool(previous and previous.unchanged)
+        return bool(previous and previous.complete(self.use_llm.get()))
 
     def forget_selected(self):
         self._forget([doc for doc in self.selected if doc in self.history.records])
@@ -290,7 +328,7 @@ class FolderPanel(ttk.Frame):
             if item.skipped:
                 stage, detail = "건너뜀", item.target.name
             elif item.report.ok:
-                tag, stage, detail = "ok", "완료", item.target.name
+                tag, stage, detail = "ok", "정리 완료" if item.raw != item.target else "원문 저장", item.target.name
                 if item.report.counts.get("layout_fallback"):
                     stage = "완료 · 좌표"
                 if HISTORY_WARNING in item.report.warnings:
@@ -299,11 +337,16 @@ class FolderPanel(ttk.Frame):
                     detail += f" · 좌우 {item.report.counts['split_slides']}장"
                 if item.report.counts.get("nested_tables"):
                     detail += f" · 중첩 표 {item.report.counts['nested_tables']}개"
+            elif item.raw:
+                tag, stage = "error", "정리 중지" if item.report.code == "CANCELLED" else "정리 실패"
+                detail = f"원문 열기 · {item.raw.name} · {item.report.code}"
             else:
                 tag, stage = "error", "실패"
                 detail = f"{item.report.code} · {item.report.message}"
         elif previous := self.history.records.get(doc):
             stage = HISTORY_LABELS[previous.state]
+            if previous.state == "current" and previous.raw:
+                stage = "정리됨"
             detail = previous.target.name
             if previous.state == "existing":
                 detail += " · 파일명과 수정 시각으로 추정"
@@ -315,6 +358,15 @@ class FolderPanel(ttk.Frame):
     def refresh(self):
         idle = not self.busy
         checked = len(self.selected)
+        organize = self.use_llm.get()
+        self.models.configure(state="readonly" if idle and organize else "disabled")
+        self.llm_note.configure(text=(
+            "원문은 output\\raw, 정리본은 output에 저장합니다. 문구와 표를 유지합니다."
+            if organize else "변환 원문만 output\\raw에 저장합니다. 나중에 같은 문서를 선택해 정리할 수 있습니다."
+        ))
+        self.confirm.configure(text=(
+            "선택 문서의 추출·로컬 정리·저장이 허용됩니다." if organize else "선택한 문서의 추출 및 저장이 허용됩니다."
+        ))
         self.count.set(f"문서 {len(self.docs)}개    ·    선택 {checked}개")
         self.convert_btn.configure(text=f"선택 {checked}개 변환" if checked else "선택 문서 변환")
         ppt = any(d.path.suffix.lower() in {".ppt", ".pptx"} for d in self.selected)
@@ -333,6 +385,7 @@ class FolderPanel(ttk.Frame):
             (self.failed_btn, idle and any(not o.report.ok for o in self.outcomes.values())),
             (self.confirm, idle and checked),
             (self.ocr_check, idle and ppt and self.languages),
+            (self.llm_check, idle), (self.check_btn, idle),
             (self.convert_btn, idle and self.approved.get() and checked),
             (self.stop_btn, self.busy and not self.clearing and not self.stop.is_set()),
         ):
@@ -393,9 +446,11 @@ class FolderPanel(ttk.Frame):
             self.tree.column("name", minwidth=longest, width=longest)
             self.tree.focus("0")
             self.status.set("파일 경로를 클릭하거나 스페이스 키로 선택하세요. 저장할 때 하위 폴더 구조를 유지합니다.")
-            count = sum(p.unchanged for p in history.records.values())
+            count = sum(p.complete(self.use_llm.get()) for p in history.records.values())
             if count:
                 self.status.set(f"기존 결과 {count}개를 찾았습니다. 신규·변경만 선택하면 중복 변환을 피할 수 있습니다.")
+            if self.use_llm.get() and (pending := sum(p.state == "raw" for p in history.records.values())):
+                self.status.set(f"원문 {pending}개는 Office를 다시 열지 않고 정리할 수 있습니다.")
         else:
             self.empty.configure(text="선택한 폴더에 DOC, DOCX, PPT, PPTX 파일이 없습니다.")
             self.status.set("다른 입력 폴더를 선택하거나 새로고침하세요.")
@@ -435,6 +490,7 @@ class FolderPanel(ttk.Frame):
         options = Options(
             approved=True, layout_ocr=self.use_ocr.get(), language=self.language,
             timeout=600 if self.use_ocr.get() else 300, reconvert=reconvert,
+            model=self.model.get() if self.use_llm.get() else None,
         )
         self.stop.clear()
         self.approved.set(False)
@@ -461,7 +517,7 @@ class FolderPanel(ttk.Frame):
     def request_stop(self):
         if self.busy and not self.clearing:
             self.stop.set()
-            self.status.set("현재 문서를 마치고 중지합니다." if self.total else "폴더 검색을 중지합니다.")
+            self.status.set("중지 요청을 받았습니다. 이미 저장된 파일은 유지합니다.")
             self.refresh()
 
     def _launch(self, action):
@@ -491,6 +547,15 @@ class FolderPanel(ttk.Frame):
                 return
             if kind == "scan":
                 self._show_files(*data)
+            elif kind == "models":
+                names, error = data
+                if names:
+                    self.models.configure(values=names)
+                    if self.model.get() not in names:
+                        self.model.set(names[0])
+                    self.status.set(f"사용 가능한 로컬 모델 {len(names)}개    ·    선택 모델 {self.model.get()}")
+                else:
+                    self.status.set(error + "  정리를 끄면 원문만 변환할 수 있습니다.")
             elif kind == "cleared":
                 docs, removed, self.history = data
                 for doc in self.docs if docs is None else docs:
@@ -514,7 +579,9 @@ class FolderPanel(ttk.Frame):
                 skipped = sum(r.skipped for r in results)
                 failed = sum(not r.report.ok for r in results)
                 fallback = sum(r.report.ok and "layout_fallback" in r.report.counts for r in results)
-                text = f"변환 완료 {self.done - skipped - failed}개   ·   실패 {failed}개"
+                cleaned = sum(r.report.ok and not r.skipped and r.raw != r.target for r in results)
+                raw_only = sum(bool(r.raw and (not r.report.ok or r.target == r.raw)) for r in results)
+                text = f"정리 완료 {cleaned}개   ·   원문만 {raw_only}개   ·   실패·중지 {failed}개"
                 if skipped:
                     text += f"   ·   건너뜀 {skipped}개"
                 if fallback:
