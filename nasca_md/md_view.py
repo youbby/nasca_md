@@ -6,8 +6,10 @@ import os
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from itertools import groupby
 from pathlib import Path
 from threading import Event
+from typing import NamedTuple
 
 from .history import is_link
 from .markdown import MAX_CELLS, MAX_TABLE_DEPTH, decode_references
@@ -85,20 +87,66 @@ def read_source(path: Path, root: Path | None = None) -> str:
 class Paragraph:
     kind: str
     text: str
+    language: str = ""
+
+
+@dataclass
+class ListItem:
+    kind = "list"
+    indent: int
+    marker: str
+    body: str
+    checked: bool | None = None
+
+    @property
+    def ordered(self):
+        return self.marker[0].isdigit()
+
+    @property
+    def prefix(self):
+        if self.checked is not None:
+            return "☑" if self.checked else "☐"
+        return self.marker if self.ordered else "•"
+
+    @property
+    def text(self):
+        return " " * self.indent + self.prefix + "  " + self.body
 
 
 @dataclass
 class Table:
+    kind = "table"
     # Each cell holds text and child tables in their original order.
     rows: list[list[list[str | Table]]] = field(default_factory=list)
+    align: tuple[str, ...] = ()
+    # Only Markdown cells can contain inline formatting. HTML cell text is already literal.
+    markup: dict[tuple[int, int], str] = field(default_factory=dict, repr=False, compare=False)
+
+    def add_markdown_row(self, values: list[str]):
+        row = []
+        for col, value in enumerate(values):
+            visible = literal(value)
+            if visible != value:
+                self.markup[len(self.rows), col] = value
+            row.append([visible])
+        self.rows.append(row)
 
 
-_SEPARATOR = re.compile(r":?-{3,}:?")
+class Span(NamedTuple):
+    text: str
+    style: str = ""
+    target: str = ""
+
+
+_SEPARATOR = re.compile(r":?-+:?")
+_TASK = re.compile(r"^\[([ xX])\](?:\s+|$)(.*)")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.+)")
 _LIST = re.compile(r"^([ \t]*)([-+*]|\d{1,9}[.)])\s+(.*)")
 _INLINE = re.compile(
     r"\\[^\w\s]|\\_|`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|"
-    r"\*[^*\n]+\*|(?<!\w)_[^_\n]+_(?!\w)|!?\[[^\[\]\n]*\]\([^\n)]*\)|<br\s*/?>", re.IGNORECASE
+    r"\*[^*\n]+\*|(?<!\w)_[^_\n]+_(?!\w)|~~[^~\n]+~~|"
+    r"!?\[[^\[\]\n]*\]\([^\n()]*\)|<br\s*/?>|<https?://[^<>\s]+>", re.IGNORECASE
 )
 
 
@@ -114,27 +162,32 @@ def inline(text: str):
     for match in _INLINE.finditer(text):
         token = match[0]
         if start < match.start():
-            yield _visible(text[start:match.start()]), ""
+            yield Span(_visible(text[start:match.start()]))
         start = match.end()
         if token.startswith("\\"):
-            yield token[1:], ""
+            yield Span(token[1:])
         elif token.startswith("`"):
-            yield token[1:-1], "mono"
+            yield Span(token[1:-1], "mono")
+        elif token.startswith("~~"):
+            yield Span(_visible(token[2:-2]), "strike")
         elif token.startswith(("*", "_")):
             bold = token.startswith(("**", "__"))
-            yield _visible(token[2:-2] if bold else token[1:-1]), "bold" if bold else "italic"
+            yield Span(_visible(token[2:-2] if bold else token[1:-1]), "bold" if bold else "italic")
+        elif token.lower().startswith("<http"):
+            yield Span(_visible(token[1:-1]), "link", token[1:-1])
         elif token.startswith("<"):
-            yield "\n", ""
+            yield Span("\n", "break")
         else:
             image = token.startswith("!")
             caption, address = token[2 if image else 1:-1].split("](", 1)
-            yield ("[그림] " if image else "") + _visible(caption or address), "link"
+            yield Span(("[그림] " if image else "") + _visible(caption or address),
+                       "image" if image else "link", _visible(address))
     if start < len(text):
-        yield _visible(text[start:]), ""
+        yield Span(_visible(text[start:]))
 
 
 def literal(text: str) -> str:
-    return "".join(value for value, _ in inline(text))
+    return "".join(span.text for span in inline(text))
 
 
 def _cells(line: str) -> list[str]:
@@ -224,7 +277,38 @@ def _read_table(lines, start):
     return Paragraph("pre", "\n".join(lines[start:i])), i
 
 
-def parse(source: str) -> list[Paragraph | Table]:
+def _alignment(rule: str) -> str:
+    if rule.endswith(":"):
+        return "center" if rule.startswith(":") else "right"
+    return "left" if rule.startswith(":") else ""
+
+
+Block = Paragraph | ListItem | Table
+
+
+def _paragraphs(blocks: list[Block | None]) -> list[Block]:
+    """Merge adjacent prose lines, respecting GitHub soft and hard line breaks."""
+    result = []
+    for kind, group in groupby(blocks, key=lambda block: block.kind if block else ""):
+        if not kind:
+            continue
+        if kind not in ("body", "quote"):
+            result.extend(group)
+            continue
+        parts = [block.text for block in group]
+        for i, line in enumerate(parts[:-1]):
+            if line.endswith("  "):
+                parts[i] = line.rstrip() + "\n"
+            elif (len(line) - len(line.rstrip("\\"))) % 2:
+                parts[i] = line[:-1] + "\n"
+            else:
+                parts[i] = line.rstrip() + " "
+        parts[-1] = parts[-1].rstrip()
+        result.append(Paragraph(kind, "".join(parts)))
+    return result
+
+
+def parse(source: str) -> list[Block]:
     """Parse headings, paragraphs, lists, fenced text and Markdown/HTML tables."""
     if source.count("\n") > MAX_VIEW_LINES:
         raise Stop("VIEW_LINES", "줄 수가 많아 MD 원문으로 표시합니다.")
@@ -236,12 +320,18 @@ def parse(source: str) -> list[Paragraph | Table]:
         line = raw.strip()
         i += 1
         if not line:
+            blocks.append(None)
             continue
-        if line.startswith(("```", "~~~")):
+        if fence := _FENCE.match(raw):
+            marker = fence[1]
+            lang = fence[2].strip().split()
             start = i
-            while i < len(lines) and not lines[i].strip().startswith(line[:3]):
+            while i < len(lines):
+                end = lines[i].strip()
+                if end.startswith(marker) and not end.strip(marker[0]):
+                    break
                 i += 1
-            blocks.append(Paragraph("pre", "\n".join(lines[start:i])))
+            blocks.append(Paragraph("pre", "\n".join(lines[start:i]), lang[0] if lang else ""))
             i += 1
         elif re.match(r"^<table(?:\s|>)", line, re.IGNORECASE):
             table, i = _read_table(lines, i - 1)
@@ -251,7 +341,8 @@ def parse(source: str) -> list[Paragraph | Table]:
             and (rule := _cells(lines[i])) and all(_SEPARATOR.fullmatch(c) for c in rule)
             and len(rule) == len(header := _cells(line))
         ):
-            table = Table([[[literal(cell)] for cell in header]])
+            table = Table(align=tuple(_alignment(c) for c in rule))
+            table.add_markdown_row(header)
             i += 1
             cells = len(header)
             while i < len(lines) and "|" in lines[i]:
@@ -259,21 +350,30 @@ def parse(source: str) -> list[Paragraph | Table]:
                 cells += len(row)
                 if cells > MAX_CELLS:
                     raise Stop("VIEW_TABLE", "표가 커서 MD 원문으로 표시합니다.")
-                table.rows.append([[literal(cell)] for cell in row])
+                table.add_markdown_row(row)
                 i += 1
             blocks.append(table)
         elif title := _HEADING.match(raw):
-            blocks.append(Paragraph("h" + str(len(title[1])), title[2]))
-        elif marker := _LIST.match(raw):
-            bullet = marker[2] if marker[2][0].isdigit() else "•"
-            blocks.append(Paragraph("list", f"{marker[1]}{bullet}  {marker[3]}"))
-        elif line.startswith(">"):
-            blocks.append(Paragraph("quote", line[1:].lstrip()))
+            heading = re.sub(r"\s+#+\s*$", "", title[2])
+            blocks.append(Paragraph("h" + str(len(title[1])), heading))
         elif re.fullmatch(r"-{3,}|\*{3,}|_{3,}", line):
             blocks.append(Paragraph("rule", ""))
+        elif marker := _LIST.match(raw):
+            task = _TASK.match(marker[3])
+            body = task[2] if task else marker[3]
+            checked = task[1].lower() == "x" if task else None
+            blocks.append(ListItem(len(marker[1].expandtabs(4)), marker[2], body, checked))
+        elif line.startswith(">"):
+            blocks.append(Paragraph("quote", raw.lstrip()[1:].lstrip()))
+        elif i < len(lines) and re.fullmatch(r"=+|-+", lines[i].strip()):
+            blocks.append(Paragraph("h1" if "=" in lines[i] else "h2", line))
+            i += 1
+        elif (blocks and isinstance(blocks[-1], ListItem) and i > 1 and lines[i - 2].strip()
+              and len(raw) - len(raw.lstrip()) > blocks[-1].indent):
+            blocks[-1].body += "\n" + line
         else:
-            blocks.append(Paragraph("body", raw.rstrip()))
-    return blocks
+            blocks.append(Paragraph("body", raw))
+    return _paragraphs(blocks)
 
 
 def table_lines(table: Table, measure, depth=0):
@@ -310,8 +410,14 @@ def table_lines(table: Table, measure, depth=0):
     for index, row in enumerate(rows):
         shade = "header" if index == 0 else "odd" if index % 2 else "even"
         by_line = [[] for _ in range(max(map(len, row)))]
-        for start, cell in zip(starts, row):
+        for col, (start, cell) in enumerate(zip(starts, row)):
+            align = table.align[col] if col < len(table.align) else ""
             for line, runs in zip(by_line, cell):
-                line.extend((start + x, text, tag) for x, text, tag in runs)
+                offset = 0
+                if align in ("right", "center") and len(runs) == 1:
+                    offset = max(36, widths[col]) - measure(runs[0][1])
+                    if align == "center":
+                        offset //= 2
+                line.extend((start + offset + x, text, tag) for x, text, tag in runs)
         output.extend((shade, line) for line in by_line)
     return width, output

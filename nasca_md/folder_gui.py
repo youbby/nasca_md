@@ -14,6 +14,7 @@ from .batch import Document, Options, Outcome, convert_selected, scan_folder
 from .diagnostics import summary
 from .history import HISTORY_WARNING, History, clear_history, load_history
 from .model import Stop
+from .theme import BLUE, ERROR, SELECTION, TAB, GridTree, icon, status_bar
 
 IDLE = "하위 폴더를 포함해 DOC · DOCX · PPT · PPTX 파일을 찾습니다."
 HISTORY_LABELS = {"current": "변환됨", "existing": "기존 결과", "changed": "원본 변경", "missing": "결과 없음"}
@@ -29,7 +30,7 @@ def _file_version(size: int, modified: int) -> str:
 
 class FolderPanel(ttk.Frame):
     def __init__(self, parent, info: dict, on_busy, on_view=None):
-        super().__init__(parent, padding=(0, 10, 0, 0))
+        super().__init__(parent)
         self.on_busy = on_busy
         self.on_view = on_view
         self.folder: Path | None = None
@@ -53,31 +54,34 @@ class FolderPanel(ttk.Frame):
         self.languages = info["ocr_languages"]
         self.language = "ko" if "ko" in self.languages else next(iter(self.languages), "ko")
         self.has_office = bool(info["pywin32"])
+        self.folder_icon = icon(self, "folder")
         self._paths()
         self._list()
         self._actions()
         self.refresh()
 
     def _paths(self):
-        panel = ttk.Frame(self, padding=(14, 10), style="Panel.TFrame")
+        panel = ttk.Frame(self, style="Tools.TFrame")
         panel.pack(fill="x")
         panel.columnconfigure(1, weight=1)
-        self.browse_btn = ttk.Button(panel, text="입력 폴더 선택", command=self.choose)
+        self.browse_btn = ttk.Button(panel, text="입력 폴더 선택", image=self.folder_icon,
+                                     compound="left", command=self.choose)
         self.browse_btn.grid(row=0, column=0, sticky="ew")
-        ttk.Label(panel, text="저장 위치", style="Panel.TLabel", anchor="center").grid(row=1, column=0, sticky="ew")
+        ttk.Label(panel, text="저장 위치", anchor="center").grid(row=1, column=0, sticky="ew")
         self.entries = []
         for i, var in enumerate((self.input_name, self.output_name)):
             entry = ttk.Entry(panel, textvariable=var, state="readonly", width=30)
-            entry.grid(row=i, column=1, sticky="ew", padx=12, pady=3, ipady=4)
+            entry.grid(row=i, column=1, sticky="ew", padx=5, pady=1)
             self.entries.append(entry)
         self.reload_btn = ttk.Button(panel, text="새로고침", command=lambda: self.load_folder(self.folder))
         self.reload_btn.grid(row=0, column=2, sticky="ew")
         self.open_btn = ttk.Button(panel, text="output 열기", command=self.open_output)
-        self.open_btn.grid(row=1, column=2, sticky="ew", pady=(6, 0))
+        self.open_btn.grid(row=1, column=2, sticky="ew", pady=(2, 0))
 
     def _list(self):
-        tools = ttk.Frame(self)
-        tools.pack(fill="x", pady=(12, 6))
+        tools = ttk.Frame(self, style="Band.TFrame", padding=(2, 2))
+        tools.pack(fill="x")
+        ttk.Label(tools, text="변환 목록", style="Band.TLabel").pack(side="left")
         ttk.Label(tools, textvariable=self.count, style="Count.TLabel").pack(side="left")
         self.all_btn = ttk.Button(tools, text="전체 선택", command=lambda: self.select(self.docs))
         self.new_btn = ttk.Button(tools, text="신규·변경만 선택", command=self.select_new)
@@ -89,7 +93,7 @@ class FolderPanel(ttk.Frame):
         self.history_menu.add_command(label="현재 폴더 전체 이력 지우기", command=self.forget_folder)
         self.history_btn.configure(menu=self.history_menu)
         for btn in (self.history_btn, self.failed_btn, self.none_btn, self.new_btn, self.all_btn):
-            btn.pack(side="right", padx=(6, 0))
+            btn.pack(side="right", padx=1)
 
         box = ttk.Frame(self)
         box.pack(fill="both", expand=True)
@@ -98,23 +102,19 @@ class FolderPanel(ttk.Frame):
             ("size", "용량", 82, False), ("stage", "상태", 114, False),
             ("detail", "저장 파일 열기 / 안내", 270, True),
         )
-        self.tree = ttk.Treeview(
+        self.tree = GridTree(
             box, columns=[c[0] for c in cols], show="headings", selectmode="none", height=7,
         )
         for key, title, width, stretch in cols:
             anchor = "w" if stretch else "center"
             self.tree.heading(key, text=title, anchor=anchor)
             self.tree.column(key, width=width, anchor=anchor, minwidth=110 if stretch else width, stretch=stretch)
-        self.tree.tag_configure("checked", background="#dff3ee")
-        self.tree.tag_configure("ok", foreground="#00695d")
-        self.tree.tag_configure("error", foreground="#a32f27")
-        self.tree.tag_configure("active", background="#fff0cb", foreground="#6c4000")
+        self.tree.tag_configure("checked", background=SELECTION)
+        self.tree.tag_configure("ok", foreground=BLUE)
+        self.tree.tag_configure("error", foreground=ERROR)
+        self.tree.tag_configure("active", background=TAB)
         self.path_font = font.Font(root=self, font=ttk.Style(self).lookup("Treeview", "font"))
-        horizontal = ttk.Scrollbar(box, orient="horizontal", command=self.tree.xview)
-        horizontal.pack(fill="x", side="bottom")
-        scroll = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
-        scroll.pack(fill="y", side="right")
-        self.tree.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+        self.tree.add_scrollbars()
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<Button-1>", self._click)
         self.tree.bind("<space>", self._space)
@@ -126,16 +126,17 @@ class FolderPanel(ttk.Frame):
         self.empty.place(relx=0.5, rely=0.58, anchor="center")
 
     def _actions(self):
-        panel = ttk.Frame(self, style="Panel.TFrame", padding=(14, 8))
-        panel.pack(fill="x", pady=(10, 0))
+        status_bar(self, self.status, "DOC · DOCX · PPT · PPTX", "UTF-8")
+        panel = ttk.Frame(self, style="Tools.TFrame")
+        panel.pack(fill="x")
         self.ocr_check = ttk.Checkbutton(
             panel, text="PPT 배치 OCR 보조 (임시 PNG 허용)", variable=self.use_ocr, command=self._reset_approval,
         )
-        self.ocr_check.pack(side="right")
-        ttk.Label(panel, text="PPT 좌우 배치 자동 판별", style="Panel.TLabel").pack(side="left", padx=(0, 22))
-        self.note = ttk.Label(self, style="Note.TLabel")
-        self.note.pack(fill="x", pady=(6, 4))
-        row = ttk.Frame(self, style="Panel.TFrame", padding=(14, 9))
+        self.ocr_check.pack(side="left")
+        ttk.Separator(panel, orient="vertical").pack(side="left", fill="y", padx=5)
+        self.note = ttk.Label(panel, style="Note.TLabel", width=20)
+        self.note.pack(side="left", fill="x", expand=True)
+        row = ttk.Frame(self, padding=(5, 3))
         row.pack(fill="x")
         self.confirm = ttk.Checkbutton(
             row, text="선택한 문서의 추출 및 저장이 허용됩니다.", variable=self.approved, command=self.refresh,
@@ -144,10 +145,9 @@ class FolderPanel(ttk.Frame):
         self.convert_btn = ttk.Button(row, text="선택 문서 변환", style="Main.TButton", command=self.start)
         self.convert_btn.pack(side="right")
         self.stop_btn = ttk.Button(row, text="중지", command=self.request_stop)
-        self.stop_btn.pack(side="right", padx=8)
-        self.bar = ttk.Progressbar(self, mode="determinate")
-        self.bar.pack(fill="x", pady=(0, 6))
-        ttk.Label(self, textvariable=self.status, style="Note.TLabel", width=20).pack(fill="x")
+        self.stop_btn.pack(side="right", padx=4)
+        self.bar = ttk.Progressbar(row, mode="determinate")
+        self.bar.pack(fill="x", expand=True, padx=6, pady=8)
 
     def choose(self):
         name = filedialog.askdirectory(

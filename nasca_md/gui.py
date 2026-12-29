@@ -12,63 +12,8 @@ from .diagnostics import doctor, environment_text, summary
 from .folder_gui import FolderPanel
 from .model import IMAGES, OFFICE, Report, Result, Stop
 from .service import ROOT, analyze, save_markdown, save_report
+from .theme import BG, FONT, PANEL, SELECTION, TEXT, icon, status_bar, styles
 from .viewer import MarkdownViewer
-
-BG, PAPER, INK, MUTED, TEAL = "#eef3f5", "#ffffff", "#162f3c", "#506574", "#006e65"
-FONT = "맑은 고딕"
-
-
-def styles(root: tk.Tk) -> None:
-    style = ttk.Style(root)
-    style.theme_use("clam")
-    style.configure(".", font=(FONT, 10), foreground=INK, background=BG)
-    style.configure("TLabel", padding=0)
-    style.configure("Panel.TFrame", background=PAPER)
-    style.configure("Panel.TLabel", background=PAPER)
-    style.configure("Note.TLabel", foreground=MUTED, font=(FONT, 9))
-    style.configure("Title.TLabel", font=(FONT, 18, "bold"))
-    style.configure("Count.TLabel", font=(FONT, 11, "bold"))
-    style.configure("Empty.TLabel", background=PAPER, foreground=MUTED, padding=8)
-    style.configure(
-        "Treeview", font=(FONT, 10), rowheight=max(30, round(root.winfo_fpixels("22p"))),
-        background=PAPER, fieldbackground=PAPER, borderwidth=0,
-    )
-    style.configure("Treeview.Heading", font=(FONT, 9, "bold"), background="#dce7eb", padding=(6, 7))
-    style.map("Treeview", background=[("selected", "#dff3ee")], foreground=[("selected", INK)])
-    style.configure(
-        "TButton",
-        padding=(13, 7),
-        background=PAPER,
-        bordercolor="#c0cfd5",
-        lightcolor=PAPER,
-        darkcolor=PAPER,
-        focuscolor="#94c5be",
-    )
-    style.map(
-        "TButton",
-        background=[("disabled", "#e5ebed"), ("active", "#e2efee")],
-        foreground=[("disabled", "#798b96")],
-    )
-    style.configure(
-        "Main.TButton",
-        background=TEAL,
-        foreground=PAPER,
-        font=(FONT, 10, "bold"),
-        lightcolor=TEAL,
-        darkcolor=TEAL,
-        bordercolor=TEAL,
-    )
-    style.map(
-        "Main.TButton",
-        background=[("disabled", "#dce5e7"), ("active", "#00554f")],
-        foreground=[("disabled", "#647e83")],
-    )
-    style.configure("TCheckbutton", background=PAPER)
-    style.map("TCheckbutton", background=[("active", PAPER)])
-    style.configure("TNotebook", borderwidth=0, tabmargins=0)
-    style.configure("TNotebook.Tab", padding=(19, 7), background="#e1e9ed")
-    style.map("TNotebook.Tab", background=[("selected", PAPER)], foreground=[("selected", TEAL)])
-    style.configure("TProgressbar", background=TEAL, troughcolor="#d7e3e8", borderwidth=0)
 
 
 class App:
@@ -91,37 +36,31 @@ class App:
         if langs and "ko" not in langs:
             self.language.set(langs[0])
 
-        root.title("Office → Markdown  ·  문서 변환")
+        root.title("Office → Markdown")
         root.configure(bg=BG)
         styles(root)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        shell = ttk.Frame(root, padding=(20, 14, 20, 12))
-        shell.pack(fill="both", expand=True)
-        header = ttk.Frame(shell)
-        header.pack(fill="x", pady=(0, 12))
-        ttk.Label(header, text="Office → Markdown", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, text="로컬 문서 변환", style="Note.TLabel").pack(
-            side="left", padx=16, pady=(8, 0)
-        )
-        self.env_btn = ttk.Button(header, text="환경 정보", command=self.environment)
-        self.env_btn.pack(side="right")
-
-        self.modes = ttk.Notebook(shell)
+        self.icons = {kind: icon(root, kind) for kind in ("folder", "inspect", "md")}
+        self.modes = ttk.Notebook(root)
         self.modes.pack(fill="both", expand=True)
         self.folder_panel = FolderPanel(self.modes, self.info, self._folder_busy, self.open_result)
-        frame = ttk.Frame(self.modes, padding=(0, 10, 0, 0))
+        frame = ttk.Frame(self.modes)
         self.viewer = MarkdownViewer(self.modes, ROOT / "output", FONT)
-        self.modes.add(self.folder_panel, text="폴더 변환")
-        self.modes.add(frame, text="개별 파일 점검")
-        self.modes.add(self.viewer, text="MD 뷰어")
+        for page, title, glyph in (
+            (self.folder_panel, "폴더 변환", "folder"),
+            (frame, "개별 파일 점검", "inspect"),
+            (self.viewer, "MD 뷰어", "md"),
+        ):
+            self.modes.add(page, text=title, image=self.icons[glyph], compound="left")
         self.modes.bind("<<NotebookTabChanged>>", self._change_mode)
-        root.bind("<Control-f>", lambda e: self.viewer.focus_search() if self._viewing() else None)
+        self._menus()
 
-        panel = ttk.Frame(frame, style="Panel.TFrame", padding=(16, 13))
+        panel = ttk.Frame(frame, style="Tools.TFrame")
         panel.pack(fill="x")
-        selection = ttk.Frame(panel, style="Panel.TFrame")
+        selection = ttk.Frame(panel)
         selection.pack(fill="x")
-        self.choose_btn = ttk.Button(selection, text="파일 선택", command=self.choose)
+        self.choose_btn = ttk.Button(selection, text="파일 선택", image=self.icons["folder"],
+                                     compound="left", command=self.choose)
         self.choose_btn.pack(side="left", padx=(0, 7 if self.has_examples else 12))
         self.sample_btn = ttk.Button(selection, text="예제 선택", command=lambda: self.choose(True))
         if self.has_examples:
@@ -129,10 +68,10 @@ class App:
         self.clear_btn = ttk.Button(selection, text="지우기", command=lambda: self.select(None))
         self.clear_btn.pack(side="right", padx=(12, 0))
         self.file_entry = ttk.Entry(selection, textvariable=self.filename, state="readonly", width=36)
-        self.file_entry.pack(fill="x", expand=True, pady=4, ipady=3)
+        self.file_entry.pack(fill="x", expand=True)
 
-        options = ttk.Frame(panel, style="Panel.TFrame")
-        options.pack(fill="x", pady=(12, 4))
+        options = ttk.Frame(panel)
+        options.pack(fill="x", pady=4)
         self.confirm = ttk.Checkbutton(
             options,
             text="이 파일의 본문 추출과 Markdown 저장이 허용됩니다.",
@@ -147,10 +86,10 @@ class App:
             options, textvariable=self.language, values=langs, width=10, state="readonly"
         )
         self.lang_box.bind("<<ComboboxSelected>>", lambda _: self.reset_result())
-        self.lang_label = ttk.Label(options, text="OCR 언어", style="Panel.TLabel")
+        self.lang_label = ttk.Label(options, text="OCR 언어")
 
-        actions = ttk.Frame(panel, style="Panel.TFrame")
-        actions.pack(fill="x", pady=(10, 0))
+        actions = ttk.Frame(panel)
+        actions.pack(fill="x")
         self.probe_btn = ttk.Button(
             actions, text="조회 점검", style="Main.TButton", command=lambda: self.start("probe")
         )
@@ -162,21 +101,87 @@ class App:
             button.pack(side="left", padx=(0, 8))
         self.report_btn.pack(side="right")
         self.progress = ttk.Progressbar(frame, mode="indeterminate")
-        self.progress.pack(fill="x", pady=(0, 12), ipady=0)
+        self.progress.pack(fill="x")
+        status_bar(frame, self.status, "개별 파일 점검", "UTF-8")
         self.tabs = ttk.Notebook(frame)
         self.tabs.pack(expand=True, fill="both")
         self.diag = self._tab("점검 결과")
         self.raw = self._tab("추출 원문")
         self.md = self._tab("Markdown", code=True)
-        ttk.Label(frame, textvariable=self.status, style="Note.TLabel").pack(anchor="w", pady=(10, 0))
         self.select(None)
         root.update_idletasks()
-        width = max(830, shell.winfo_reqwidth() + 12)
-        height = max(560, shell.winfo_reqheight())
-        root.minsize(min(width, root.winfo_screenwidth() - 32), min(height, root.winfo_screenheight() - 90))
-        root.geometry(
-            f"{min(width + 110, root.winfo_screenwidth() - 32)}x{min(height + 100, root.winfo_screenheight() - 90)}"
-        )
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        width, height = min(1440, sw - 60), min(900, sh - 105)
+        root.minsize(min(920, width), min(550, height))
+        root.geometry(f"{width}x{height}+{max(0, (sw-width-16)//2)}+{max(0, (sh-height-90)//2)}")
+
+    def _menus(self):
+        menu = tk.Menu(self.root, tearoff=False)
+        self.root.configure(menu=menu)
+
+        def submenu(label):
+            sub = tk.Menu(menu, tearoff=False)
+            menu.add_cascade(label=label, menu=sub)
+            return sub
+
+        files = submenu("파일(F)")
+        files.add_command(label="입력 폴더 선택…", command=lambda: self._open(0))
+        files.add_command(label="개별 파일 선택…", command=lambda: self._open(1))
+        files.add_command(label="MD 파일 열기…", accelerator="Ctrl+O", command=lambda: self._open(2))
+        files.add_separator()
+        files.add_command(label="HTML 저장…", accelerator="Ctrl+Shift+S", command=self._save_html)
+        files.add_command(label="문서 닫기", accelerator="Ctrl+W", command=lambda: self.viewer.close_btn.invoke())
+        files.add_separator()
+        files.add_command(label="종료", command=self.close)
+
+        def file_actions():
+            for name, button in (("HTML 저장…", self.viewer.save_btn), ("문서 닫기", self.viewer.close_btn)):
+                enabled = self._viewing() and not button.instate(["disabled"])
+                files.entryconfigure(name, state="normal" if enabled else "disabled")
+
+        files.configure(postcommand=file_actions)
+        view = submenu("보기(V)")
+        for index in range(3):
+            view.add_command(label=self.modes.tab(index, "text"), command=lambda i=index: self._switch(i))
+        view.add_separator()
+        view.add_command(label="내비게이션", command=lambda: self._in_viewer(self.viewer.toggle_navigation))
+        view.add_command(label="새로고침", accelerator="F5", command=self._refresh_list)
+        find = submenu("검색(S)")
+        find.add_command(label="본문 찾기", accelerator="Ctrl+F", command=lambda: self._in_viewer(self.viewer.focus_search))
+        find.add_command(label="다음 찾기", accelerator="F3", command=lambda: self._in_viewer(self.viewer.find))
+        find.add_command(label="이전 찾기", accelerator="Shift+F3", command=lambda: self._in_viewer(self.viewer.find, True))
+        menu.add_command(label="환경 정보", command=self.environment)
+        self.root.bind("<Control-o>", lambda _: self._open(2))
+        self.root.bind("<Control-Shift-S>", lambda _: self._save_html())
+        self.root.bind("<Control-w>", lambda _: self.viewer.close_btn.invoke() if self._viewing() else None)
+        self.root.bind("<Control-f>", lambda _: self.viewer.focus_search() if self._viewing() else None)
+        self.root.bind("<F3>", lambda _: self.viewer.find() if self._viewing() else None)
+        self.root.bind("<Shift-F3>", lambda _: self.viewer.find(True) if self._viewing() else None)
+        self.root.bind("<F5>", lambda _: self._refresh_list())
+
+    def _switch(self, index: int) -> bool:
+        if self.modes.tab(index, "state") == "disabled":
+            return False
+        self.modes.select(index)
+        return True
+
+    def _in_viewer(self, action, *args):
+        if self._switch(2):
+            action(*args)
+
+    def _open(self, index: int):
+        if self._switch(index):
+            (self.folder_panel.browse_btn, self.choose_btn, self.viewer.open_btn)[index].invoke()
+
+    def _save_html(self):
+        if self._viewing():
+            self.viewer.save_btn.invoke()
+
+    def _refresh_list(self):
+        if self._viewing():
+            self.viewer.refresh_btn.invoke()
+        elif self.modes.index("current") == 0:
+            self.folder_panel.reload_btn.invoke()
 
     def _folder_busy(self, busy: bool) -> None:
         self.modes.tab(1, state="disabled" if busy else "normal")
@@ -205,11 +210,13 @@ class App:
             wrap="none" if code else "word",
             height=10,
             width=60,
-            padx=18,
-            pady=14,
+            padx=10,
+            pady=8,
             relief="flat",
-            bg=PAPER,
-            fg=INK,
+            bg=PANEL,
+            fg=TEXT,
+            selectbackground=SELECTION,
+            selectforeground=TEXT,
             exportselection=False,
             spacing3=4,
             state="disabled",
@@ -298,7 +305,6 @@ class App:
         for control, enabled in (
             (self.choose_btn, not self.busy),
             (self.sample_btn, not self.busy),
-            (self.env_btn, not self.busy),
             (self.clear_btn, ready),
             (self.confirm, ready),
             (self.formula_check, allowed),

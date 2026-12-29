@@ -19,5 +19,6 @@ output/
 *.log
 *.json
 *.md
+*.html
 !README.md
 ~$*

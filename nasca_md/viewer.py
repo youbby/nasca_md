@@ -1,4 +1,4 @@
-"""Offline Markdown tab. All content is drawn as inert text by Tk."""
+"""GXW-style navigation and an offline Markdown / HTML viewer in one tab."""
 
 from __future__ import annotations
 
@@ -9,181 +9,112 @@ from functools import lru_cache
 from pathlib import Path
 from tkinter import filedialog, font, ttk
 
-from .md_view import Table, inline, output_files, parse, read_source, table_lines
+from .html_export import render_html, save_html
+from .md_view import output_files, parse, read_source
 from .model import Stop
+from .reading import ReadingPane
+from .theme import BG, FONT, HEADER, PANEL, TAB, TEXT, icon, status_bar
 
-PAPER = "#ffffff"
-INK = "#1a3340"
-TEAL = "#006e65"
-MUTED = "#506574"
-
-
-class ReadingPane(tk.Text):
-    def __init__(self, parent, family):
-        super().__init__(
-            parent, width=28, height=12, bg=PAPER, fg=INK, relief="flat", borderwidth=0,
-            padx=23, pady=17, exportselection=False, undo=False, state="disabled",
-            selectbackground="#b7e5dc", selectforeground=INK, wrap="word", cursor="xterm",
-        )
-        self.family = family
-        self.size = 11
-        self.tab_tags = {}
-        self._styles()
-
-    def _styles(self):
-        face, size = self.family, self.size
-        self.configure(font=(face, size))
-        self.grid_font = font.Font(root=self, family=face, size=size, weight="bold")
-        self.tag_configure("body", spacing1=3, spacing2=3, spacing3=6)
-        self.tag_configure("list", lmargin1=10, lmargin2=28, spacing1=2, spacing3=3)
-        self.tag_configure("quote", lmargin1=15, lmargin2=15, foreground=MUTED, background="#eff5f6",
-                           spacing1=5, spacing3=5)
-        self.tag_configure("pre", font=("Consolas", size), wrap="none", background="#edf3f6",
-                           lmargin1=9, lmargin2=9, spacing1=5, spacing3=5)
-        self.tag_configure("rule", background="#d5e1e5", font=(face, 2), spacing3=0)
-        self.tag_configure("bold", font=(face, size, "bold"))
-        self.tag_configure("italic", font=(face, size, "italic"))
-        self.tag_configure("mono", font=("Consolas", size), background="#edf3f6")
-        self.tag_configure("link", foreground=TEAL, underline=True)
-        for n, delta in enumerate((7, 4, 2, 1, 0, 0), 1):
-            self.tag_configure(
-                f"h{n}", font=(face, size + delta, "bold"), foreground=TEAL if n == 2 else INK,
-                spacing1=11 if n <= 2 else 6, spacing3=6,
-            )
-        self.tag_configure("table", wrap="none", spacing1=4, spacing3=4, tabstyle="tabular")
-        self.tag_configure("header", background="#d8efeb")
-        self.tag_configure("even", background="#edf4f6")
-        self.tag_configure("odd", background="#f8fbfc")
-        self.tag_configure("column", font=self.grid_font, foreground="#114c4a")
-        self.tag_configure("subhead", font=self.grid_font, foreground=TEAL)
-        self.tag_configure("subcell", foreground="#275063")
-        self.tag_configure("edge", foreground="#57a69d")
-        self.tag_configure("gap", font=(face, 5))
-        self.tag_configure("raw", font=("Consolas", size), spacing3=2)
-        self.tag_configure("match", foreground=INK, background="#ffdb75")
-        self.tag_raise("sel")
-
-    def _parts(self, blocks):
-        measure = lru_cache(maxsize=2048)(self.grid_font.measure)
-        for block in blocks:
-            if isinstance(block, Table):
-                yield "\n", ("gap",)
-                _, lines = table_lines(block, measure)
-                for shade, runs in lines:
-                    stops = tuple(x for x, _, _ in runs if x)
-                    if stops not in self.tab_tags:
-                        tag = f"tabs{len(self.tab_tags)}"
-                        self.tab_tags[stops] = tag
-                        self.tag_configure(tag, tabs=stops)
-                    base = ("table", shade, self.tab_tags[stops])
-                    for x, value, style in runs:
-                        yield ("\t" if x else "") + value, (*base, style)
-                    yield "\n", base
-                yield "\n", ("gap",)
-            elif block.kind == "pre":
-                yield block.text + "\n", ("pre",)
-            elif block.kind == "rule":
-                yield " \n", ("rule",)
-            else:
-                for value, extra in inline(block.text):
-                    yield value, (block.kind, extra) if extra else (block.kind,)
-                yield "\n", (block.kind,)
-
-    def display(self, source, blocks, raw=False):
-        self.configure(state="normal", wrap="none" if raw else "word")
-        try:
-            self.delete("1.0", "end")
-            if self.tab_tags:
-                self.tag_delete(*self.tab_tags.values())
-                self.tab_tags.clear()
-            if raw:
-                self.insert("end", source, ("raw",))
-            else:
-                batch = []
-                for text, tags in self._parts(blocks):
-                    if text:
-                        batch.extend((text, tags))
-                    if len(batch) >= 400:
-                        self.insert("end", *batch)
-                        batch.clear()
-                if batch:
-                    self.insert("end", *batch)
-            self.mark_set("insert", "1.0")
-            self.yview_moveto(0)
-            self.xview_moveto(0)
-        finally:
-            self.configure(state="disabled")
-
-    def find(self, query, backwards=False, reset=False):
-        active = self.tag_ranges("match")
-        self.tag_remove("match", "1.0", "end")
-        if not query:
-            return False
-        origin = "end-1c" if backwards else "1.0"
-        limit = "1.0" if backwards else "end-1c"
-        start = origin if reset or not active else active[0 if backwards else 1]
-        count = tk.IntVar(master=self)
-        pos = self.search(query, start, limit, backwards=backwards, nocase=True, count=count)
-        if not pos and start != origin:
-            pos = self.search(query, origin, limit, backwards=backwards, nocase=True, count=count)
-        if pos:
-            self.tag_add("match", pos, f"{pos} + {count.get()} chars")
-            self.see(pos)
-        return bool(pos)
+MODES = {"read": "읽기", "md": "MD 원문", "html": "HTML 코드"}
 
 
 class MarkdownViewer(ttk.Frame):
     def __init__(self, parent, output: Path, family: str):
-        super().__init__(parent, padding=(0, 10, 0, 0))
+        super().__init__(parent)
         self.output = output.absolute()
         self.path: Path | None = None
-        self.source = ""
+        self.source = self.html = ""
         self.blocks = []
-        self.raw = tk.BooleanVar(self)
+        self.mode = tk.StringVar(self, "read")
         self.query = tk.StringVar(self)
+        self.filter_text = tk.StringVar(self)
         self.location = tk.StringVar(self, str(self.output))
         self.title = tk.StringVar(self, "열린 문서 없음")
         self.status = tk.StringVar(self)
         self.count = tk.StringVar(self, "파일 0개")
+        self.ratio = tk.StringVar(self, "100%")
         self.jobs = {}
+        self.files: list[Path] = []
+        self.skipped = 0
         self.paths: dict[str, Path] = {}
         self.nodes = {}
+        self.opened = {}
+        self.filter_active = False
+        self.filter_timer = None
+        self.icons = {k: icon(self, k) for k in ("folder", "md", "html")}
         self._header()
-        split = ttk.Panedwindow(self, orient="horizontal")
-        split.pack(fill="both", expand=True, pady=(10, 5))
-        left = ttk.Frame(split, style="Panel.TFrame", width=235)
-        right = ttk.Frame(split, style="Panel.TFrame")
-        split.add(left, weight=0)
-        split.add(right, weight=1)
-        self._navigation(left)
+        status_bar(self, self.status, "읽기 전용", "UTF-8")
+        self.split = tk.PanedWindow(self, orient="horizontal", sashwidth=5, bg=HEADER, bd=0, opaqueresize=True)
+        self.split.pack(fill="both", expand=True)
+        self.left = tk.Frame(self.split, bg=BG, bd=1, relief="sunken")
+        right = tk.Frame(self.split, bg=PANEL)
+        self.split.add(self.left, width=286, minsize=180, stretch="never")
+        self.split.add(right, minsize=510, stretch="always")
+        self._navigation(self.left)
         self._reader(right, family)
-        ttk.Label(self, textvariable=self.status, style="Note.TLabel", width=20).pack(fill="x")
+        # Hold space for the controls even with Windows display scaling.
+        self.update_idletasks()
+        self.split.paneconfigure(self.left, minsize=max(180, self.nav_tools.winfo_reqwidth() + 8))
+        self.split.paneconfigure(right, minsize=max(510, self.reader_tools.winfo_reqwidth() + 12))
         self.close_document()
 
     def _header(self):
-        bar = ttk.Frame(self, style="Panel.TFrame", padding=(12, 8))
+        bar = ttk.Frame(self, style="Tools.TFrame")
         bar.pack(fill="x")
-        ttk.Label(bar, text="연결 폴더", style="Panel.TLabel").pack(side="left")
-        self.open_btn = ttk.Button(bar, text="MD 파일 열기", style="Main.TButton", command=self.choose)
-        self.open_btn.pack(side="right")
+        self.open_btn = ttk.Button(bar, text="MD 파일 열기", image=self.icons["folder"], compound="left",
+                                  command=self.choose)
+        self.open_btn.pack(side="left")
+        self.nav_btn = ttk.Button(bar, text="내비게이션", command=self.toggle_navigation)
+        self.nav_btn.pack(side="left", padx=3)
+        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=4)
+        ttk.Label(bar, text="연결 폴더").pack(side="left", padx=4)
         self.refresh_btn = ttk.Button(bar, text="목록 새로고침", command=lambda: self.refresh(reload_current=True))
-        self.refresh_btn.pack(side="right", padx=(0, 7))
-        self.entry = ttk.Entry(bar, width=24, textvariable=self.location, state="readonly")
-        self.entry.pack(side="left", fill="x", expand=True, padx=12, ipady=4)
+        self.refresh_btn.pack(side="right")
+        self.entry = ttk.Entry(bar, width=20, textvariable=self.location, state="readonly")
+        self.entry.pack(side="left", fill="x", expand=True, padx=5)
         self.entry.xview_moveto(1)
 
     def _navigation(self, parent):
-        heading = ttk.Frame(parent, style="Panel.TFrame", padding=(11, 10))
+        heading = ttk.Frame(parent, style="Band.TFrame")
         heading.pack(fill="x")
-        ttk.Label(heading, text="output", style="Panel.TLabel", foreground=TEAL).pack(side="left")
-        ttk.Label(heading, textvariable=self.count, style="Panel.TLabel", foreground=MUTED).pack(side="right")
-        self.tree = ttk.Treeview(parent, show="tree", selectmode="browse", height=9)
-        self.tree.column("#0", width=220, stretch=True, minwidth=180)
-        self.tree.tag_configure("directory", foreground=TEAL)
-        self.tree.tag_configure("message", foreground=MUTED)
+        ttk.Label(heading, text="내비게이션", style="Band.TLabel").pack(side="left")
+        tk.Button(heading, text="×", bg=HEADER, bd=0, width=2, pady=0, command=self.toggle_navigation).pack(
+            side="right"
+        )
+        tools = self.nav_tools = ttk.Frame(parent, padding=(3, 2))
+        tools.pack(fill="x")
+        ttk.Label(tools, text="필터").pack(side="left", padx=(1, 4))
+        self.filter_entry = ttk.Entry(tools, textvariable=self.filter_text, width=5)
+        self.filter_entry.pack(side="left", expand=True, fill="x")
+        self.filter_entry.bind("<Escape>", lambda _: self.filter_text.set(""))
+        self.filter_text.trace_add("write", self._filter_changed)
+        self.clear_filter = ttk.Button(tools, text="×", width=2, command=lambda: self.filter_text.set(""))
+        self.clear_filter.pack(side="left", padx=(2, 4))
+        self.expand_btn = ttk.Button(tools, text="＋", width=2, command=lambda: self._expand(True))
+        self.collapse_btn = ttk.Button(tools, text="－", width=2, command=lambda: self._expand(False))
+        self.expand_btn.pack(side="left")
+        self.collapse_btn.pack(side="left")
+        foot = tk.Frame(parent, bg=TAB, bd=1, relief="raised")
+        foot.pack(side="bottom", fill="x")
+        tk.Label(foot, text="  output", image=self.icons["folder"], compound="left", bg=TAB, fg=TEXT,
+                 font=(FONT, 9, "bold"), padx=7, pady=4).pack(side="left")
+        tk.Label(foot, textvariable=self.count, bg=TAB, fg=TEXT, padx=6).pack(side="right")
+        self.tree = ttk.Treeview(parent, show="tree", selectmode="browse", style="Nav.Treeview", height=9)
+        self.tree.column("#0", width=260, stretch=True, minwidth=180)
+        self.tree.tag_configure("directory", foreground=TEXT)
+        self.tree.tag_configure("message", foreground="#46536b")
         self.tree.bind("<<TreeviewSelect>>", self._selected)
         self.tree.bind("<Return>", self._selected)
         self._scrollbars(parent, self.tree)
+
+    def toggle_navigation(self):
+        hidden = self.tk.getboolean(self.split.panecget(self.left, "hide"))
+        self.split.paneconfigure(self.left, hide=not hidden)
+
+    def _expand(self, opened):
+        for node in self.nodes.values():
+            if node not in self.paths:
+                self.tree.item(node, open=opened)
 
     @staticmethod
     def _scrollbars(parent, widget):
@@ -195,43 +126,52 @@ class MarkdownViewer(ttk.Frame):
         widget.pack(fill="both", expand=True)
 
     def _reader(self, parent, family):
-        title = ttk.Frame(parent, style="Panel.TFrame", padding=(12, 8))
+        title = ttk.Frame(parent, style="Band.TFrame", padding=(0, 2, 3, 0))
         title.pack(fill="x")
+        tabs = []
+        for mode, label in MODES.items():
+            tab = ttk.Radiobutton(title, text=label, variable=self.mode, value=mode, style="Toolbutton",
+                                  command=self._render)
+            tab.pack(side="left", padx=(0, 1))
+            tabs.append(tab)
+        self.view_btn, self.raw_btn, self.html_btn = tabs
         self.close_btn = ttk.Button(title, text="닫기", width=5, command=self.close_document)
-        self.close_btn.pack(side="right", padx=(9, 0))
-        self.raw_btn = ttk.Radiobutton(
-            title, text="MD 원문", variable=self.raw, value=True, style="Toolbutton", command=self._render
-        )
-        self.view_btn = ttk.Radiobutton(
-            title, text="읽기", variable=self.raw, value=False, style="Toolbutton", command=self._render
-        )
-        self.raw_btn.pack(side="right")
-        self.view_btn.pack(side="right")
-        self.filename = ttk.Entry(title, textvariable=self.title, state="readonly", width=18)
-        self.filename.pack(side="left", fill="x", expand=True, padx=(0, 8), ipady=3)
-        tools = ttk.Frame(parent, style="Panel.TFrame", padding=(12, 0, 12, 8))
+        self.close_btn.pack(side="right", padx=(2, 0))
+        self.filename = ttk.Entry(title, textvariable=self.title, state="readonly", width=10)
+        self.filename.pack(side="left", fill="x", expand=True, padx=4, pady=(0, 2))
+
+        tools = self.reader_tools = ttk.Frame(parent, padding=(5, 3))
         tools.pack(fill="x")
-        ttk.Label(tools, text="찾기", style="Panel.TLabel").pack(side="left", padx=(0, 6))
-        self.search = ttk.Entry(tools, textvariable=self.query, width=10)
-        self.search.pack(side="left", fill="x", expand=True, ipady=3)
+        self.save_btn = ttk.Button(tools, text="HTML 저장", image=self.icons["html"], compound="left",
+                                   style="Main.TButton", command=self.export)
+        self.save_btn.pack(side="right")
+        self.copy_btn = ttk.Button(tools, text="HTML 복사", command=self.copy)
+        self.copy_btn.pack(side="right", padx=(2, 3))
+        ttk.Label(tools, text="찾기").pack(side="left", padx=(0, 4))
+        self.search = ttk.Entry(tools, textvariable=self.query, width=6)
+        self.search.pack(side="left", fill="x", expand=True)
         self.search.bind("<Return>", lambda _: self.find())
         self.search.bind("<Shift-Return>", lambda _: self.find(True))
         self.search.bind("<Escape>", lambda _: self.query.set(""))
         self.query.trace_add("write", self._reset_find)
-        self.prev_btn = ttk.Button(tools, text="이전", width=4, command=lambda: self.find(True))
-        self.next_btn = ttk.Button(tools, text="다음", width=4, command=self.find)
-        self.prev_btn.pack(side="left", padx=(6, 2))
+        self.prev_btn = ttk.Button(tools, text="이전", command=lambda: self.find(True))
+        self.next_btn = ttk.Button(tools, text="다음", command=self.find)
+        self.prev_btn.pack(side="left", padx=(3, 2))
         self.next_btn.pack(side="left")
-        self.minus = ttk.Button(tools, text="가−", width=3, command=lambda: self.zoom(-1))
-        self.plus = ttk.Button(tools, text="가+", width=3, command=lambda: self.zoom(1))
-        self.plus.pack(side="right", padx=(2, 0))
-        self.minus.pack(side="right", padx=(12, 0))
+        ttk.Separator(tools, orient="vertical").pack(side="left", fill="y", padx=5)
+        self.minus = ttk.Button(tools, text="−", width=2, command=lambda: self.zoom(-1))
+        self.reset_zoom = ttk.Button(tools, textvariable=self.ratio, width=5, command=lambda: self.zoom(0))
+        self.plus = ttk.Button(tools, text="+", width=2, command=lambda: self.zoom(1))
+        for button in (self.minus, self.reset_zoom, self.plus):
+            button.pack(side="left")
+        ttk.Separator(tools, orient="vertical").pack(side="left", fill="y", padx=5)
         ttk.Separator(parent).pack(fill="x")
         self.text = ReadingPane(parent, family)
+        self.text.bind("<Control-MouseWheel>", lambda e: self.zoom(1 if e.delta > 0 else -1))
         self._scrollbars(parent, self.text)
         self.hint = ttk.Label(self.text, style="Empty.TLabel", justify="center", anchor="center")
-        self.controls = (self.close_btn, self.prev_btn, self.next_btn, self.minus, self.plus,
-                         self.search, self.view_btn, self.raw_btn)
+        self.controls = (self.close_btn, self.prev_btn, self.next_btn, self.minus, self.reset_zoom, self.plus,
+                         self.search, self.view_btn, self.raw_btn, self.html_btn, self.copy_btn, self.save_btn)
 
     def _cancel(self, name):
         if previous := self.jobs.pop(name, None):
@@ -259,19 +199,19 @@ class MarkdownViewer(ttk.Frame):
                 error = "문서를 표시할 수 없습니다. 파일 형식과 크기를 확인하세요."
             results.put((None, error))
 
-        def poll():
-            if cancel.is_set():
-                return
-            try:
-                value, error = results.get_nowait()
-            except queue.Empty:
-                self.after(40, poll)
-                return
-            self.jobs.pop(name, None)
-            finish(value, error)
-
         threading.Thread(target=work, daemon=True).start()
-        self.after(15, poll)
+        self.after(15, self._poll, name, cancel, results, finish)
+
+    def _poll(self, name, cancel, results, finish):
+        if cancel.is_set():
+            return
+        try:
+            value, error = results.get_nowait()
+        except queue.Empty:
+            self.after(40, self._poll, name, cancel, results, finish)
+            return
+        self.jobs.pop(name, None)
+        finish(value, error)
 
     def attach(self, output: Path):
         output = output.absolute()
@@ -281,6 +221,10 @@ class MarkdownViewer(ttk.Frame):
             self.output = output
             self.location.set(str(output))
             self.entry.xview_moveto(1)
+            self.files = []
+            self.opened.clear()
+            self.skipped = 0
+            self.filter_text.set("")
             self._clear_tree()
 
     def _clear_tree(self):
@@ -300,7 +244,7 @@ class MarkdownViewer(ttk.Frame):
         self.count.set("불러오는 중")
         self._background("list", lambda cancel: output_files(root, cancel), self._show_tree)
 
-    def _add_entry(self, path, opened, measure):
+    def _add_entry(self, path, measure):
         current = self.output
         relative = path.relative_to(current)
         parent = ""
@@ -309,29 +253,52 @@ class MarkdownViewer(ttk.Frame):
             current /= part
             if current not in self.nodes:
                 self.nodes[current] = self.tree.insert(
-                    parent, "end", text=part, open=opened.get(current, depth == 0), tags=("directory",)
+                    parent, "end", text=part, image=self.icons["folder"], tags=("directory",),
+                    open=self.filter_active or self.opened.get(current, depth == 0),
                 )
-                width = max(width, measure(part) + 28 * (depth + 1) + 12)
+                width = max(width, measure(part) + 16 * (depth + 1) + 34)
             parent = self.nodes[current]
-        iid = self.tree.insert(parent, "end", text=path.name)
+        iid = self.tree.insert(parent, "end", text=path.name, image=self.icons["md"])
         self.paths[iid] = path
         self.nodes[path] = iid
-        return max(width, measure(path.name) + 28 * len(relative.parts) + 12)
+        return max(width, measure(path.name) + 16 * len(relative.parts) + 34)
 
     def _show_tree(self, listing, error):
         if error:
+            self.files = []
             self._clear_tree()
             self.status.set(error)
             return
-        files, skipped = listing
-        if files and files == list(self.paths.values()):
-            self._finish_tree(skipped)
+        self.files, self.skipped = listing
+        if self.path and self.path.is_relative_to(self.output) and self.path not in self.files:
+            self.close_document()
+        self._filter_tree()
+
+    def _filter_changed(self, *_):
+        if self.filter_timer is not None:
+            self.after_cancel(self.filter_timer)
+        self.filter_timer = self.after_idle(self._filter_tree)
+
+    def _filter_tree(self):
+        if self.filter_timer is not None:
+            self.after_cancel(self.filter_timer)
+            self.filter_timer = None
+        self._cancel("tree")
+        query = self.filter_text.get().strip().casefold().replace("\\", "/")
+        files = self.files
+        if query:
+            files = [p for p in files if query in p.relative_to(self.output).as_posix().casefold()]
+        if files and bool(query) == self.filter_active and files == list(self.paths.values()):
+            self._finish_tree()
             return
-        opened = {path: self.tree.item(node, "open") for path, node in self.nodes.items() if node not in self.paths}
+        if not self.filter_active:
+            self.opened = {p: self.tree.item(n, "open") for p, n in self.nodes.items() if n not in self.paths}
+        self.filter_active = bool(query)
         self._clear_tree()
         if not files:
-            self.tree.insert("", "end", text="MD 파일이 없습니다.", tags=("message",))
-            self._finish_tree(skipped)
+            message = "일치하는 파일이 없습니다." if query else "MD 파일이 없습니다."
+            self.tree.insert("", "end", text=message, tags=("message",))
+            self._finish_tree()
             return
 
         # Tk calls belong on the main thread. Return to its event loop between groups.
@@ -342,32 +309,30 @@ class MarkdownViewer(ttk.Frame):
         def measure(label):
             return sum(map(glyph_width, label))
 
-        def add_rows(start=0, width=180):
-            if cancel.is_set():
-                return
-            stop = min(start + 200, len(files))
-            for path in files[start:stop]:
-                width = max(width, self._add_entry(path, opened, measure))
-            self.tree.column("#0", width=width, minwidth=width)
-            if stop < len(files):
-                self.count.set(f"{stop:,} / {len(files):,}개")
-                self.after(1, add_rows, stop, width)
-            else:
-                self.jobs.pop("tree", None)
-                self._finish_tree(skipped)
+        self._add_rows(files, cancel, measure)
 
-        add_rows()
+    def _add_rows(self, files, cancel, measure, start=0, width=180):
+        if cancel.is_set():
+            return
+        stop = min(start + 200, len(files))
+        for path in files[start:stop]:
+            width = max(width, self._add_entry(path, measure))
+        self.tree.column("#0", width=width, minwidth=width)
+        if stop < len(files):
+            self.count.set(f"{stop:,} / {len(files):,}개")
+            self.after(1, self._add_rows, files, cancel, measure, stop, width)
+        else:
+            self.jobs.pop("tree", None)
+            self._finish_tree()
 
-    def _finish_tree(self, skipped):
-        self.count.set(f"파일 {len(self.paths):,}개")
-        if self.path and self.path.is_relative_to(self.output) and self.nodes.get(self.path) not in self.paths:
-            self.close_document()
+    def _finish_tree(self):
+        count = f"{len(self.paths):,} / {len(self.files):,}개" if self.filter_active else f"파일 {len(self.files):,}개"
+        self.count.set(count)
         self._mark_current()
-        if skipped:
-            self.status.set(f"목록에서 읽을 수 없는 항목 {skipped}개를 건너뛰었습니다.")
+        if self.skipped:
+            self.status.set(f"읽을 수 없는 항목 {self.skipped}개를 건너뛰었습니다.")
         elif not self.path:
-            self.status.set("왼쪽에서 MD 파일을 선택하세요." if self.paths else
-                            "입력 폴더를 선택하고 문서를 변환하거나 MD 파일 열기를 사용하세요.")
+            self.status.set("파일을 선택하세요." if self.paths else "표시할 MD 파일이 없습니다.")
 
     def _mark_current(self):
         if (iid := self.nodes.get(self.path)) in self.paths:
@@ -391,17 +356,18 @@ class MarkdownViewer(ttk.Frame):
 
     def close_document(self):
         self._cancel("file")
+        self._cancel("html")
         self.path = None
-        self.source = ""
+        self.source = self.html = ""
         self.blocks = []
         self.query.set("")
-        self.raw.set(False)
+        self.mode.set("read")
         self.title.set("열린 문서 없음")
         self.text.display("", [])
         self.tree.selection_remove(*self.tree.selection())
-        self.hint.configure(text="왼쪽 목록에서 파일을 선택하거나\nMD 파일 열기를 누르세요.")
+        self.hint.configure(text="왼쪽 목록에서 파일을 선택하거나 MD 파일 열기를 누르세요.")
         self.hint.place(relx=0.5, rely=0.46, anchor="center")
-        self.status.set("읽기 전용    ·    입력 폴더의 output과 하위 폴더를 표시합니다.")
+        self.status.set("열린 문서 없음")
         for widget in self.controls:
             widget.state(["disabled"])
 
@@ -410,6 +376,8 @@ class MarkdownViewer(ttk.Frame):
         self.path = path.absolute()
         root = self.output if linked else None
         path = self.path
+        if linked and self.filter_active and path not in self.nodes:
+            self.filter_text.set("")
         self.title.set(str(path.relative_to(self.output) if path.is_relative_to(self.output) else path))
         self.filename.xview_moveto(1)
         self._mark_current()
@@ -439,23 +407,104 @@ class MarkdownViewer(ttk.Frame):
         for widget in self.controls:
             widget.state(["!disabled"])
         if not self.blocks:
-            self.raw.set(True)
-            self.view_btn.state(["disabled"])
+            self.mode.set("md")
+            for widget in (self.view_btn, self.html_btn, self.copy_btn, self.save_btn):
+                widget.state(["disabled"])
         self._render()
         if note:
             self.status.set(note)
 
+    def _with_html(self, action=None):
+        """Build once per open file, only after an explicit request for HTML."""
+        if not self.blocks or "html" in self.jobs:
+            return
+        if self.html:
+            if action:
+                action(self.html)
+            return
+        blocks, title = self.blocks, self.path.stem
+        self.status.set("HTML 코드로 변환하고 있습니다.")
+        self.copy_btn.state(["disabled"])
+        self.save_btn.state(["disabled"])
+
+        def finish(value, error):
+            self.copy_btn.state(["!disabled"])
+            self.save_btn.state(["!disabled"])
+            if error:
+                if self.mode.get() == "html":
+                    self.mode.set("read")
+                    self._render()
+                self.status.set(error)
+                return
+            self.html = value
+            if self.mode.get() == "html":
+                self._render()
+            if action:
+                action(value)
+
+        self._background("html", lambda _: render_html(blocks, title), finish)
+
+    def copy(self):
+        def put(markup):
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(markup)
+            except tk.TclError:
+                self.status.set("클립보드에 접근할 수 없습니다. HTML 저장을 사용하세요.")
+            else:
+                self.status.set(f"HTML 코드 {len(markup):,}자를 복사했습니다.")
+
+        self._with_html(put)
+
+    def export(self):
+        if not self.path or not self.blocks or "html" in self.jobs:
+            return
+        source = self.path
+        target = source.with_suffix(".html")
+        number = 2
+        while target.exists():
+            target = source.with_name(f"{source.stem} ({number}).html")
+            number += 1
+        chosen = filedialog.asksaveasfilename(
+            parent=self, title="HTML 파일 저장", initialdir=str(source.parent), initialfile=target.name,
+            defaultextension=".html", filetypes=[("HTML", "*.html")], confirmoverwrite=False,
+        )
+        if not chosen or source != self.path:
+            return
+        path = Path(chosen)
+
+        def write(markup):
+            try:
+                save_html(path, markup)
+            except FileExistsError:
+                self.status.set("같은 이름의 파일이 있습니다. 다른 이름으로 저장하세요.")
+            except Stop as exc:
+                self.status.set(str(exc))
+            except (OSError, ValueError):
+                self.status.set("HTML을 저장할 수 없습니다. 저장 위치와 권한을 확인하세요.")
+            else:
+                self.status.set(f"HTML 저장 및 확인 완료   ·   {path}")
+
+        self._with_html(write)
+
     def _render(self, preserve=False):
+        mode = self.mode.get()
+        if mode == "html" and not self.html:
+            self.text.display("", [])
+            self._with_html()
+            return
         position = self.text.yview()[0] if preserve else 0
-        self.text.display(self.source, self.blocks, self.raw.get())
+        content = self.html if mode == "html" else self.source
+        self.text.display(content, self.blocks, raw=mode != "read", html=mode == "html")
         self.text.yview_moveto(position)
         self._reset_find()
 
     def _reset_find(self, *_):
         self.text.tag_remove("match", "1.0", "end")
         if self.source:
-            mode = "MD 원문" if self.raw.get() else "읽기"
-            self.status.set(f"{mode}   ·   {len(self.source):,}자   ·   {self.text.size}pt     Ctrl+F로 검색")
+            mode = self.mode.get()
+            content = self.html if mode == "html" else self.source
+            self.status.set(f"{MODES[mode]}   ·   {len(content):,}자   ·   {self.text.size}pt")
 
     def focus_search(self, event=None):
         if self.source:
@@ -473,12 +522,15 @@ class MarkdownViewer(ttk.Frame):
         return "break"
 
     def zoom(self, amount):
-        self.text.size = max(8, min(22, self.text.size + amount))
+        self.text.size = max(8, min(22, self.text.size + amount)) if amount else 11
+        self.ratio.set(f"{self.text.size / 11:.0%}")
         self.text._styles()
         self._render(preserve=True)
+        return "break"
 
     def destroy(self):
-        self._cancel("list")
-        self._cancel("tree")
-        self._cancel("file")
+        if self.filter_timer is not None:
+            self.after_cancel(self.filter_timer)
+        for name in list(self.jobs):
+            self._cancel(name)
         super().destroy()

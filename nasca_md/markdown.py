@@ -93,8 +93,9 @@ def _html_table(rows: list) -> str:
         )
 
     lines = ["<table>"]
-    for row in rows:
-        lines.append("<tr>" + "".join(f"<td>{cell_html(cell)}</td>" for cell in row) + "</tr>")
+    for index, row in enumerate(rows):
+        tag = "th" if index == 0 else "td"
+        lines.append("<tr>" + "".join(f"<{tag}>{cell_html(cell)}</{tag}>" for cell in row) + "</tr>")
     return "\n".join([*lines, "</table>"])
 
 
@@ -191,7 +192,10 @@ class Builder:
         last = ""
         for kind, prefix, block in self._blocks:
             if isinstance(block, str):
-                md = prefix + escape(block, continuation=" " * len(prefix) if kind == "list" else "")
+                # A single newline in a GitHub Markdown paragraph is a soft break.
+                # Preserve explicit Office line breaks without inserting HTML into prose.
+                text = escape(block, continuation=" " * len(prefix) if kind == "list" else "")
+                md = prefix + text.replace("\n", "  \n")
                 raw = block
             else:
                 if any(isinstance(cell, NestedCell) for row in block for cell in row):

@@ -1,3 +1,4 @@
+import gc
 import sys
 import tempfile
 import time
@@ -97,7 +98,7 @@ class ViewerTextTests(unittest.TestCase):
         md = "| 항목 | 값 |\n| :--- | ---: |\n| 기존 | A\\|B<br />다음 |\n| C | 21 |"
         self.assertEqual(
             parse(md),
-            [Table([[["항목"], ["값"]], [["기존"], ["A|B\n다음"]], [["C"], ["21"]]])],
+            [Table([[["항목"], ["값"]], [["기존"], ["A|B\n다음"]], [["C"], ["21"]]], align=("left", "right"))],
         )
         self.assertEqual(parse("a | b\n---|---\n1 | 2")[0].rows[-1], [["1"], ["2"]])
         self.assertIsInstance(parse("A | B\n값 | 다른 값")[0], Paragraph)
@@ -128,7 +129,7 @@ class ViewerTextTests(unittest.TestCase):
             self.assertEqual(literal("![도면](file:///test.png)"), "[그림] 도면")
             self.assertEqual(literal(r"\[문서\](a)"), "[문서](a)")
             code = parse("```py\n# keep\n1 * 2\n```")[0]
-            self.assertEqual(code, Paragraph("pre", "# keep\n1 * 2"))
+            self.assertEqual(code, Paragraph("pre", "# keep\n1 * 2", language="py"))
             raw = '<table><tr><td><script>alert(1)</script></td></tr></table>'
             self.assertEqual(parse(raw), [Paragraph("pre", raw)])
 
@@ -141,6 +142,9 @@ class ViewerTextTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform == "win32", "Windows Tk desktop")
 class ViewerTabTests(unittest.TestCase):
     def setUp(self):
+        # Each test creates a new Tcl interpreter. Collect the previous test's widgets
+        # on their owning thread before starting any file workers.
+        gc.collect()
         try:
             import tkinter as tk
         except ImportError:
@@ -303,3 +307,168 @@ class ViewerTabTests(unittest.TestCase):
         self.wait_idle()
         self.assertFalse(view.paths)
         self.assertFalse(view.nodes)
+
+    def test_filter_paths_expand_and_toggle_navigation(self):
+        view = self.viewer
+        files = []
+        for name in ("본사", "지사"):
+            path = self.base / "output" / name / "교육" / "준비.md"
+            path.parent.mkdir(parents=True)
+            path.write_text(f"# {name}", encoding="utf-8")
+            files.append(path)
+        self.visit(self.base)
+        view.expand_btn.invoke()
+        self.assertTrue(view.tree.item(view.nodes[files[0].parent], "open"))
+        view.collapse_btn.invoke()
+        self.assertFalse(view.tree.item(view.nodes[files[1].parent.parent], "open"))
+        view.filter_text.set("본사/교육")
+        self.wait_idle()
+        self.assertEqual(list(view.paths.values()), [files[0]])
+        self.assertTrue(view.tree.item(view.nodes[files[0].parent], "open"))
+        view.tree.selection_set(view.nodes[files[0]])
+        self.wait_idle()
+        view.filter_text.set("없음")
+        self.wait_idle()
+        self.assertFalse(view.paths)
+        self.assertEqual(view.path, files[0])
+        self.assertIn("본사", view.source)
+        view.clear_filter.invoke()
+        self.wait_idle()
+        self.assertEqual(view.tree.selection(), (view.nodes[files[0]],))
+        self.assertEqual(set(view.paths.values()), set(files))
+        for hidden in (True, False):
+            view.nav_btn.invoke()
+            self.root.update()
+            self.assertEqual(self.root.tk.getboolean(view.split.panecget(view.left, "hide")), hidden)
+            self.assertEqual(view.path, files[0])
+
+    def test_html_tab_code_copy_and_verified_save(self):
+        view = self.viewer
+        path = self.base / "output/결과.md"
+        path.parent.mkdir()
+        original = "# 품질 점검\n\n- [x] 완료\n\n~~보류~~ · R&D\n"
+        path.write_bytes(original.encode())
+        self.visit(self.base)
+        self.assertIn("disabled", view.html_btn.state())
+        self.assertIn("disabled", view.save_btn.state())
+        view.tree.selection_set(view.nodes[path])
+        self.wait_idle()
+        self.assertFalse(view.html)
+        self.assertIn("☑", view.text.get("1.0", "end"))
+        self.assertTrue(view.text.tag_ranges("strike"))
+        view.html_btn.invoke()
+        self.wait_idle()
+        code = view.text.get("1.0", "end-1c")
+        self.assertEqual(view.mode.get(), "html")
+        self.assertEqual(code, view.html)
+        self.assertTrue(code.startswith("<!doctype html>"))
+        self.assertIn("<del>보류</del>", code)
+        self.assertIn("R&amp;D", code)
+        self.assertEqual(str(view.text["state"]), "disabled")
+        self.assertTrue(view.text.tag_ranges("html_tag"))
+        view.query.set("markdown-body")
+        view.next_btn.invoke()
+        self.assertTrue(view.text.tag_ranges("match"))
+        view.plus.invoke()
+        self.assertEqual(view.text.get("1.0", "end-1c"), code)
+        view.reset_zoom.invoke()
+        self.assertEqual(view.ratio.get(), "100%")
+        with patch.object(view, "clipboard_clear") as clear, patch.object(view, "clipboard_append") as append:
+            view.copy_btn.invoke()
+            clear.assert_called_once()
+            append.assert_called_once_with(code)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        target = path.with_suffix(".html")
+        with patch("nasca_md.viewer.filedialog.asksaveasfilename", return_value=str(target)) as ask:
+            view.save_btn.invoke()
+            self.assertEqual(ask.call_args.kwargs["initialdir"], str(target.parent))
+            self.assertEqual(ask.call_args.kwargs["initialfile"], target.name)
+            self.assertEqual(target.read_bytes(), code.encode("utf-8"))
+            view.save_btn.invoke()
+            self.assertEqual(ask.call_args.kwargs["initialfile"], "결과 (2).html")
+            self.assertIn("다른 이름", view.status.get())
+        view.raw_btn.invoke()
+        self.assertEqual(view.text.get("1.0", "end-1c"), original)
+        view.view_btn.invoke()
+        self.assertNotIn("<del>", view.text.get("1.0", "end-1c"))
+        self.assertEqual(path.read_bytes(), original.encode())
+        view.close_btn.invoke()
+        self.assertFalse(view.html)
+        self.assertIn("disabled", view.copy_btn.state())
+        view.refresh_btn.invoke()
+        self.wait_idle()
+        self.assertEqual(list(view.paths.values()), [path])
+
+    def test_direct_export_from_reading_and_cancelled_dialog(self):
+        view = self.viewer
+        self.visit(self.base)
+        src = self.base / "외부 문서.md"
+        src.write_bytes("# 승인 상태\n\n현재 **대기** 중".encode())
+        view.open_file(src)
+        self.wait_idle()
+        exported = src.with_suffix(".html")
+        with patch("nasca_md.viewer.filedialog.asksaveasfilename", side_effect=["", str(exported)]):
+            view.save_btn.invoke()
+            self.assertFalse(exported.exists())
+            self.assertFalse(view.html)
+            self.app._save_html()
+            self.wait_idle()
+        self.assertEqual(view.mode.get(), "read")
+        self.assertEqual(exported.read_bytes(), view.html.encode())
+        self.assertIn("<strong>대기</strong>", view.html)
+        self.assertFalse(view.paths)
+
+    def test_slow_html_cannot_replace_or_copy_a_new_selection(self):
+        view = self.viewer
+        first, second = self.base / "A.md", self.base / "B.md"
+        first.write_bytes(b"# A")
+        second.write_bytes(b"# B")
+        view.open_file(first)
+        self.wait_idle()
+        started, release, done = Event(), Event(), Event()
+
+        def delayed(blocks, title):
+            started.set()
+            release.wait(5)
+            done.set()
+            return "previous"
+
+        with (
+            patch("nasca_md.viewer.render_html", side_effect=delayed),
+            patch.object(view, "clipboard_clear") as clear,
+            patch.object(view, "clipboard_append") as append,
+        ):
+            try:
+                view.copy_btn.invoke()
+                self.assertTrue(started.wait(2))
+                self.assertIn("disabled", view.save_btn.state())
+                view.open_file(second)
+                self.wait_idle()
+            finally:
+                release.set()
+            self.assertTrue(done.wait(2))
+            self.wait_idle()
+            clear.assert_not_called()
+            append.assert_not_called()
+        self.assertEqual(view.source, "# B")
+        self.assertFalse(view.html)
+        view.html_btn.invoke()
+        self.wait_idle()
+        self.assertIn("<title>B</title>", view.html)
+        self.assertNotIn("previous", view.html)
+
+    def test_dense_inline_markup_remains_complete_in_all_three_modes(self):
+        view = self.viewer
+        src = self.base / "긴 문단.md"
+        source = "R&amp;D A_01 **수치** 2~8℃\n" * 500
+        src.write_bytes(source.encode())
+        view.open_file(src)
+        self.wait_idle()
+        expected = "R&D A_01 수치 2~8℃ " * 500
+        self.assertEqual(view.text.get("1.0", "end-1c").split(), expected.split())
+        view.html_btn.invoke()
+        self.wait_idle()
+        self.assertEqual(view.html.count("<strong>수치</strong>"), 500)
+        self.assertNotIn("<br>", view.html)
+        view.raw_btn.invoke()
+        self.assertEqual(view.text.get("1.0", "end-1c"), source)
