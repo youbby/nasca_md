@@ -487,6 +487,47 @@ class ViewerTabTests(unittest.TestCase):
             self.assertEqual(self.root.tk.getboolean(view.split.panecget(view.left, "hide")), hidden)
             self.assertEqual(view.path, files[0])
 
+    def test_document_views_use_the_same_font_for_korean_latin_and_numbers(self):
+        from nasca_md.theme import FONT
+
+        def check(widget, size=11, tag=None):
+            override = widget.tag_cget(tag, "font") if tag else ""
+            spec = override or widget.cget("font")
+            call = self.root.tk.call
+            self.assertEqual(call("font", "actual", spec, "-size"), size)
+            for char in "한A1℃|":
+                with self.subTest(widget=widget, tag=tag, char=char, size=size):
+                    self.assertEqual(
+                        call("font", "actual", spec, "-family", "--", char),
+                        call("font", "actual", (FONT, size), "-family", "--", char),
+                    )
+
+        view = self.viewer
+        path = self.base / "점검.md"
+        source = "# 출고 A1\n\n보관 온도 2~8℃\n\n`코드 A1`\n\n```\n수량 | 12\n```\n"
+        path.write_bytes(source.encode())
+        self.app.modes.select(view)
+        view.open_file(path)
+        self.wait_idle()
+        for widget in (self.app.raw, self.app.md, view.text):
+            check(widget)
+        for tag in ("mono", "pre"):
+            self.assertTrue(view.text.tag_ranges(tag))
+            check(view.text, tag=tag)
+        view.raw_btn.invoke()
+        self.assertIn("raw", view.text.tag_names("1.0"))
+        check(view.text, tag="raw")
+        view.plus.invoke()
+        check(view.text, 12, "raw")
+        self.assertEqual(view.text.get("1.0", "end-1c"), source)
+        view.html_btn.invoke()
+        self.wait_idle()
+        check(view.text, 12, "raw")
+        view.reset_zoom.invoke()
+        view.view_btn.invoke()
+        check(view.text)
+        self.assertEqual(path.read_bytes(), source.encode())
+
     def test_html_tab_code_copy_and_verified_save(self):
         view = self.viewer
         path = self.base / "output/결과.md"

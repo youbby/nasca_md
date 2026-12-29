@@ -19,6 +19,7 @@ from .model import IMAGES, OFFICE, Report, Result, Stop
 from .service import ROOT, analyze, save_markdown, save_report
 from .theme import (
     BG,
+    DOCUMENT_FONT_SIZE,
     FONT,
     PANEL,
     SELECTION,
@@ -123,7 +124,7 @@ class App:
         status_bar(frame, self.status, "개별 파일 점검", "UTF-8")
         self.tabs = ttk.Notebook(frame)
         self.tabs.pack(expand=True, fill="both")
-        self.diag = self._tab("점검 결과")
+        self.diag = self._tab("점검 결과", size=10)
         self.raw = self._tab("추출 원문")
         self.md = self._tab("Markdown", code=True)
         self.select(None)
@@ -290,12 +291,12 @@ class App:
 
         viewer._background("organize", work, finish)
 
-    def _tab(self, name: str, code: bool = False) -> tk.Text:
+    def _tab(self, name: str, *, code: bool = False, size: int = DOCUMENT_FONT_SIZE) -> tk.Text:
         container = ttk.Frame(self.tabs, style="Panel.TFrame")
         self.tabs.add(container, text=name)
         box = tk.Text(
             container,
-            font=("Consolas", 11) if code else (FONT, 10),
+            font=(FONT, size),
             wrap="none" if code else "word",
             height=10,
             width=60,

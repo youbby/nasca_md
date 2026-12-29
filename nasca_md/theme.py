@@ -18,6 +18,7 @@ MUTED = "#46536b"
 BLUE = "#1750ac"
 ERROR = "#bb2028"
 FONT = "맑은 고딕"
+DOCUMENT_FONT_SIZE = 11
 SELECTION = "#c9e0ff"
 
 

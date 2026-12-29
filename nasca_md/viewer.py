@@ -14,7 +14,18 @@ from .html_export import render_html, save_html
 from .md_view import output_files, parse, read_source
 from .model import Stop
 from .reading import ReadingPane
-from .theme import BG, FONT, HEADER, PANEL, TAB, TEXT, icon, pack_scrolled, status_bar
+from .theme import (
+    BG,
+    DOCUMENT_FONT_SIZE,
+    FONT,
+    HEADER,
+    PANEL,
+    TAB,
+    TEXT,
+    icon,
+    pack_scrolled,
+    status_bar,
+)
 
 MODES = {"read": "읽기", "md": "MD 원문", "html": "HTML 코드"}
 
@@ -519,8 +530,8 @@ class MarkdownViewer(ttk.Frame):
         return "break"
 
     def zoom(self, amount):
-        self.text.size = max(8, min(22, self.text.size + amount)) if amount else 11
-        self.ratio.set(f"{self.text.size / 11:.0%}")
+        self.text.size = max(8, min(22, self.text.size + amount)) if amount else DOCUMENT_FONT_SIZE
+        self.ratio.set(f"{self.text.size / DOCUMENT_FONT_SIZE:.0%}")
         self.text._styles()
         self._render(preserve=True)
         return "break"

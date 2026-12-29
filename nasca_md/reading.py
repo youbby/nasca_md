@@ -8,6 +8,7 @@ from functools import lru_cache
 from tkinter import font
 
 from .md_view import ListItem, Table, inline, table_lines
+from .theme import DOCUMENT_FONT_SIZE
 
 INK = "#1f2328"
 MUTED = "#59636e"
@@ -24,7 +25,7 @@ class ReadingPane(tk.Text):
             selectbackground="#b6d7ff", selectforeground=INK, wrap="word", cursor="xterm",
         )
         self.family = family
-        self.size = 11
+        self.size = DOCUMENT_FONT_SIZE
         self.tab_tags = {}
         self.is_source = False
         self.bind("<Configure>", self._page)
@@ -45,14 +46,15 @@ class ReadingPane(tk.Text):
         self.tag_configure("list", lmargin1=12, lmargin2=32, spacing1=2, spacing3=3)
         self.tag_configure("task", foreground=ACCENT, font=("Segoe UI Symbol", size))
         self.tag_configure("quote", lmargin1=2, lmargin2=26, foreground=MUTED, spacing1=4, spacing3=6)
-        self.tag_configure("pre", font=("Consolas", size), wrap="none", background=SUBTLE,
+        # Source and code inherit the body font so Korean and Latin use the same face.
+        self.tag_configure("pre", wrap="none", background=SUBTLE,
                            lmargin1=13, lmargin2=13, spacing1=4, spacing3=4)
         self.tag_configure("rule", background=LINE, font=(face, -4))
         self.tag_configure("hairline", background=LINE, font=(face, -1))
         self.tag_configure("bold", font=(face, size, "bold"))
         self.tag_configure("italic", font=(face, size, "italic"))
         self.tag_configure("strike", overstrike=True)
-        self.tag_configure("mono", font=("Consolas", size), background="#eff1f3")
+        self.tag_configure("mono", background="#eff1f3")
         self.tag_configure("link", foreground=ACCENT, underline=True)
         self.tag_configure("image", foreground=MUTED)
         for n, ratio in enumerate((2, 1.5, 1.25, 1, .875, .875), 1):
@@ -69,7 +71,7 @@ class ReadingPane(tk.Text):
         self.tag_configure("subcell", foreground=INK)
         self.tag_configure("edge", foreground=LINE)
         self.tag_configure("gap", font=(face, 5))
-        self.tag_configure("raw", font=("Consolas", size), spacing3=2)
+        self.tag_configure("raw", spacing3=2)
         self.tag_configure("html_tag", foreground="#116329")
         self.tag_configure("html_attr", foreground="#0550ae")
         self.tag_configure("match", foreground=INK, background="#ffdb75")
