@@ -82,6 +82,19 @@ class Report:
         if message not in self.warnings:
             self.warnings.append(message)
 
+    def skip_layout_ocr(self, step: str, exc: Exception) -> None:
+        """An optional layout hint failed. Keep the ordinary Office text reader active."""
+        codes = [f"0x{n:08X}" for n in error_numbers(exc)]
+        if isinstance(exc, Stop):
+            codes.append(exc.code)
+        elif isinstance(exc, ImportError):
+            codes.append("OCR_DEPENDENCY")
+        elif isinstance(exc, PermissionError) and not codes:
+            codes.append("ACCESS_DENIED")
+        detail = " · ".join([step, *codes])
+        self.count("layout_fallback")
+        self.warn(f"PPT 배치 OCR 보조 중단 ({detail}). 이후 배치는 PowerPoint 좌표로 판별합니다.")
+
     def succeed(self, message: str) -> None:
         self.completed.append(self.stage)
         self.ok, self.code, self.message = True, "OK", message

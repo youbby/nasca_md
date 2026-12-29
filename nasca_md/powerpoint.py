@@ -147,8 +147,11 @@ def read_powerpoint(doc, out: Builder, layout_dir: Path | None = None, language:
         items = _group_tables(items, width, height)
         words = None
         if layout_dir is not None and len(items) >= 2:
-            words = slide_words(slide, layout_dir, width / height, language)
-            out.report.count("layout_ocr")
+            words = slide_words(slide, layout_dir, width / height, language, out.report)
+            if words is None:
+                layout_dir = None  # Do not repeatedly attempt a failed export in this file.
+            else:
+                out.report.count("layout_ocr")
         plan = reading_order([item.box for item in items], words)
         if len(items) > 1 and not plan.split:
             # Empty parts of two text boxes can overlap even when their actual

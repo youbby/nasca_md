@@ -23,6 +23,9 @@ class FolderTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        local = patch("nasca_md.history._history_dir", return_value=self.root / "local")
+        local.start()
+        self.addCleanup(local.stop)
         self.output = self.root / "output"
         self.options = Options(approved=True)
 

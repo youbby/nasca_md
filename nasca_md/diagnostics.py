@@ -20,6 +20,7 @@ COUNTS = {
     "slides": "슬라이드",
     "split_slides": "좌우 분할",
     "layout_ocr": "배치 OCR",
+    "layout_fallback": "배치 OCR 중단",
     "ocr_splits": "OCR 확인 분할",
     "shapes": "도형",
     "lines": "인식 줄",
@@ -81,6 +82,8 @@ def environment_text(info: dict) -> str:
 
 def summary(report: Report) -> str:
     state = "성공" if report.ok else f"중단 · {report.code}"
+    if report.code == "SKIPPED":
+        state = "건너뜀"
     header = " · ".join(filter(None, (report.engine, report.version, state)))
     rows = [header, report.message]
     if report.counts:

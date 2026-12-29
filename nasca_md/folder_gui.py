@@ -6,14 +6,25 @@ import os
 import queue
 import threading
 import tkinter as tk
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
 from .batch import Document, Options, Outcome, convert_selected, scan_folder
 from .diagnostics import summary
+from .history import HISTORY_WARNING, History, clear_history, load_history
 from .model import Stop
 
 IDLE = "하위 폴더를 포함해 DOC · DOCX · PPT · PPTX 파일을 찾습니다."
+HISTORY_LABELS = {"current": "변환됨", "existing": "기존 결과", "changed": "원본 변경", "missing": "결과 없음"}
+
+
+def _file_version(size: int, modified: int) -> str:
+    try:
+        when = datetime.fromtimestamp(modified // 1_000_000_000).strftime("%Y-%m-%d %H:%M:%S")
+    except (OSError, OverflowError, ValueError):
+        when = "수정 시각 확인 불가"
+    return f"{when}    ·    {size:,} 바이트"
 
 
 class FolderPanel(ttk.Frame):
@@ -25,9 +36,11 @@ class FolderPanel(ttk.Frame):
         self.selected: set[Document] = set()
         self.rows: dict[Document, str] = {}
         self.outcomes: dict[Document, Outcome] = {}
+        self.history = History()
         self.events = queue.SimpleQueue()
         self.stop = threading.Event()
         self.busy = False
+        self.clearing = False
         self.total = 0
         self.done = 0
         self.approved = tk.BooleanVar(value=False)
@@ -66,9 +79,15 @@ class FolderPanel(ttk.Frame):
         tools.pack(fill="x", pady=(12, 6))
         ttk.Label(tools, textvariable=self.count, style="Count.TLabel").pack(side="left")
         self.all_btn = ttk.Button(tools, text="전체 선택", command=lambda: self.select(self.docs))
+        self.new_btn = ttk.Button(tools, text="신규·변경만 선택", command=self.select_new)
         self.none_btn = ttk.Button(tools, text="선택 해제", command=lambda: self.select([]))
         self.failed_btn = ttk.Button(tools, text="실패만 선택", command=self.select_failed)
-        for btn in (self.failed_btn, self.none_btn, self.all_btn):
+        self.history_btn = ttk.Menubutton(tools, text="이력 지우기")
+        self.history_menu = tk.Menu(self.history_btn, tearoff=False)
+        self.history_menu.add_command(label="선택한 문서 이력 지우기", command=self.forget_selected)
+        self.history_menu.add_command(label="현재 폴더 전체 이력 지우기", command=self.forget_folder)
+        self.history_btn.configure(menu=self.history_menu)
+        for btn in (self.history_btn, self.failed_btn, self.none_btn, self.new_btn, self.all_btn):
             btn.pack(side="right", padx=(6, 0))
 
         box = ttk.Frame(self)
@@ -160,7 +179,10 @@ class FolderPanel(ttk.Frame):
         if iid:
             self.tree.focus_set()
             self.tree.focus(iid)
-            if self.tree.identify_column(event.x) in ("#4", "#5") and self.docs[int(iid)] in self.outcomes:
+            doc = self.docs[int(iid)]
+            if self.tree.identify_column(event.x) in ("#4", "#5") and (
+                doc in self.outcomes or doc in self.history.records
+            ):
                 self._details()
             else:
                 self._space()
@@ -168,11 +190,23 @@ class FolderPanel(ttk.Frame):
 
     def _details(self, event=None):
         iid = self.tree.focus()
-        if iid and not self.busy and (item := self.outcomes.get(self.docs[int(iid)])):
+        if not iid or self.busy:
+            return "break"
+        doc = self.docs[int(iid)]
+        if item := self.outcomes.get(doc):
             body = summary(item.report)
             if item.target:
                 body += f"\n\n변환본    {item.target.relative_to(self.folder)}"
-            messagebox.showinfo(str(item.document.path.relative_to(self.folder)), body, parent=self)
+        elif prior := self.history.records.get(doc):
+            body = f"{HISTORY_LABELS[prior.state]}\n\n현재 원본    {_file_version(doc.size, doc.modified)}"
+            if prior.modified is not None:
+                body += f"\n변환 당시    {_file_version(prior.size, prior.modified)}"
+            else:
+                body += "\n이전 버전의 결과로 추정합니다. 파일명과 수정 시각을 비교했습니다."
+            body += f"\n\n결과 경로    {prior.target.relative_to(self.folder)}"
+        else:
+            return "break"
+        messagebox.showinfo(str(doc.path.relative_to(self.folder)), body, parent=self)
         return "break"
 
     def _space(self, event=None):
@@ -197,6 +231,44 @@ class FolderPanel(ttk.Frame):
     def select_failed(self):
         self.select(doc for doc, result in self.outcomes.items() if not result.report.ok)
 
+    def select_new(self):
+        self.select(d for d in self.docs if not self._unchanged(d))
+
+    def _unchanged(self, doc):
+        previous = self.history.records.get(doc)
+        return bool(previous and previous.unchanged)
+
+    def forget_selected(self):
+        self._forget([doc for doc in self.selected if doc in self.history.records])
+
+    def forget_folder(self):
+        self._forget(None)
+
+    def _forget(self, docs):
+        count = self.history.total if docs is None else len(docs)
+        if self.busy or not self.folder or not count:
+            return
+        scope = "현재 입력 폴더와 모든 하위 폴더" if docs is None else "선택한 문서"
+        if not messagebox.askyesno(
+            "변환 이력 지우기",
+            f"{scope}의 이력 {count}건을 지울까요?\n\n원본과 저장된 Markdown 파일은 그대로 유지됩니다.",
+            parent=self, default=messagebox.NO,
+        ):
+            return
+        self.approved.set(False)
+        self.total = self.done = 0
+        self.bar.configure(value=0)
+        self.stop.clear()
+        self.clearing = True
+        self.status.set("변환 이력을 지우고 있습니다.")
+
+        def clear():
+            removed = clear_history(self.folder, docs)
+            updated = load_history(self.folder, self.docs, discover=False)
+            self.events.put(("cleared", docs, removed, updated))
+
+        self._launch(clear)
+
     def _paint(self, doc, progress=None):
         tag, stage, detail = "", "대기", ""
         selected = doc in self.selected
@@ -204,8 +276,14 @@ class FolderPanel(ttk.Frame):
             stage, tag = progress, "active" if progress not in ("순서 대기", "미처리") else ""
         elif doc in self.outcomes:
             item = self.outcomes[doc]
-            if item.report.ok:
+            if item.skipped:
+                stage, detail = "건너뜀", item.target.name
+            elif item.report.ok:
                 tag, stage, detail = "ok", "완료", item.target.name
+                if item.report.counts.get("layout_fallback"):
+                    stage = "완료 · 좌표"
+                if HISTORY_WARNING in item.report.warnings:
+                    stage = "이력 미저장"
                 if item.report.counts.get("split_slides"):
                     detail += f" · 좌우 {item.report.counts['split_slides']}장"
                 if item.report.counts.get("nested_tables"):
@@ -213,6 +291,11 @@ class FolderPanel(ttk.Frame):
             else:
                 tag, stage = "error", "실패"
                 detail = f"{item.report.code} · {item.report.message}"
+        elif previous := self.history.records.get(doc):
+            stage = HISTORY_LABELS[previous.state]
+            detail = previous.target.name
+            if previous.state == "existing":
+                detail += " · 파일명과 수정 시각으로 추정"
         tags = tuple(t for t in (tag, "checked" if selected and tag != "active" else "") if t)
         unit = f"{doc.size / 1048576:.1f} MB" if doc.size >= 1048576 else f"{doc.size / 1024:.0f} KB"
         relative = str(doc.path.relative_to(self.folder))
@@ -226,15 +309,21 @@ class FolderPanel(ttk.Frame):
         ppt = any(d.path.suffix.lower() in {".ppt", ".pptx"} for d in self.selected)
         if not ppt:
             self.use_ocr.set(False)
+        can_clear = idle and bool(self.history.total)
+        self.history_menu.entryconfigure(
+            0, state="normal" if can_clear and any(d in self.history.records for d in self.selected) else "disabled",
+        )
         for btn, enabled in (
             (self.browse_btn, idle), (self.reload_btn, idle and self.folder),
             (self.open_btn, idle and self.folder and (self.folder / "output").is_dir()),
             (self.all_btn, idle and checked < len(self.docs)), (self.none_btn, idle and checked),
+            (self.new_btn, idle and any(not self._unchanged(d) for d in self.docs)),
+            (self.history_btn, can_clear),
             (self.failed_btn, idle and any(not o.report.ok for o in self.outcomes.values())),
             (self.confirm, idle and checked),
             (self.ocr_check, idle and ppt and self.languages),
             (self.convert_btn, idle and self.approved.get() and checked),
-            (self.stop_btn, self.busy and not self.stop.is_set()),
+            (self.stop_btn, self.busy and not self.clearing and not self.stop.is_set()),
         ):
             btn.state(["!disabled"] if enabled else ["disabled"])
         if not self.has_office:
@@ -255,6 +344,7 @@ class FolderPanel(ttk.Frame):
         for entry in self.entries:
             entry.xview_moveto(1)
         self.docs, self.rows, self.selected, self.outcomes = [], {}, set(), {}
+        self.history = History()
         self.tree.delete(*self.tree.get_children())
         self.tree.column("name", minwidth=310, width=310)
         self.tree.xview_moveto(0)
@@ -273,13 +363,15 @@ class FolderPanel(ttk.Frame):
                 nonlocal skipped
                 skipped += 1
 
-            docs = scan_folder(folder, stop=self.stop, on_skip=skip)
-            self.events.put(("scan", docs, skipped))
+            docs = scan_folder(self.folder, stop=self.stop, on_skip=skip)
+            history = load_history(self.folder, docs)
+            self.events.put(("scan", docs, skipped, history))
 
         self._launch(scan)
 
-    def _show_files(self, docs, skipped):
+    def _show_files(self, docs, skipped, history):
         self.docs = docs
+        self.history = history
         if docs:
             self.empty.place_forget()
             longest = 310
@@ -290,21 +382,48 @@ class FolderPanel(ttk.Frame):
             self.tree.column("name", minwidth=longest, width=longest)
             self.tree.focus("0")
             self.status.set("파일 경로를 클릭하거나 스페이스 키로 선택하세요. 저장할 때 하위 폴더 구조를 유지합니다.")
+            count = sum(p.unchanged for p in history.records.values())
+            if count:
+                self.status.set(f"기존 결과 {count}개를 찾았습니다. 신규·변경만 선택하면 중복 변환을 피할 수 있습니다.")
         else:
             self.empty.configure(text="선택한 폴더에 DOC, DOCX, PPT, PPTX 파일이 없습니다.")
             self.status.set("다른 입력 폴더를 선택하거나 새로고침하세요.")
         if skipped:
             self.status.set(f"검색 중 {skipped}개 항목을 읽지 못했습니다. 접근 권한과 폴더 상태를 확인하세요.")
+        if history.warning:
+            self.status.set(history.warning)
 
     def start(self):
         if self.busy or not self.approved.get() or not self.selected or not self.folder:
             return
         chosen = [doc for doc in self.docs if doc in self.selected]
+        duplicates = frozenset(doc for doc in chosen if self._unchanged(doc))
+        reconvert = frozenset()
+        declined = []
+        if duplicates:
+            inferred = sum(self.history.records[d].state == "existing" for d in duplicates)
+            note = f"\n이 중 {inferred}개는 파일명과 수정 시각으로 추정했습니다." if inferred else ""
+            answer = messagebox.askyesnocancel(
+                "기존 결과 확인",
+                f"기존 결과가 있는 {len(duplicates)}개도 다시 변환할까요?{note}\n\n"
+                "예    기존 결과를 유지하고 번호를 붙여 새로 저장합니다.\n"
+                "아니요    기존 결과가 있는 문서를 건너뜁니다.\n"
+                "취소    전체 작업을 취소합니다.",
+                parent=self, default=messagebox.NO,
+            )
+            if answer is None:
+                return
+            if answer:
+                reconvert = duplicates
+            else:
+                # Remove declined files before starting the worker. A concurrent
+                # history reset must not turn "No" into a fresh conversion.
+                declined = [Outcome.skip(d, self.history.records[d].target) for d in chosen if d in duplicates]
         self.done, self.total = 0, len(chosen)
         self.bar.configure(maximum=self.total, value=0)
         options = Options(
             approved=True, layout_ocr=self.use_ocr.get(), language=self.language,
-            timeout=600 if self.use_ocr.get() else 300,
+            timeout=600 if self.use_ocr.get() else 300, reconvert=reconvert,
         )
         self.stop.clear()
         self.approved.set(False)
@@ -314,19 +433,22 @@ class FolderPanel(ttk.Frame):
         self.status.set(f"선택한 문서 {self.total}개를 순서대로 처리합니다.")
 
         def run():
-            results = []
+            results = list(declined)
+            for item in declined:
+                self.events.put(("result", item))
+            pending = [d for d in chosen if d not in duplicates or d in reconvert]
             for item in convert_selected(
-                self.folder, chosen, options, stop=self.stop,
+                self.folder, pending, options, stop=self.stop,
                 on_progress=lambda doc, status: self.events.put(("progress", doc, status)),
             ):
                 results.append(item)
                 self.events.put(("result", item))
-            self.events.put(("summary", results))
+            self.events.put(("summary", results, load_history(self.folder, self.docs, discover=False)))
 
         self._launch(run)
 
     def request_stop(self):
-        if self.busy:
+        if self.busy and not self.clearing:
             self.stop.set()
             self.status.set("현재 문서를 마치고 중지합니다." if self.total else "폴더 검색을 중지합니다.")
             self.refresh()
@@ -358,6 +480,12 @@ class FolderPanel(ttk.Frame):
                 return
             if kind == "scan":
                 self._show_files(*data)
+            elif kind == "cleared":
+                docs, removed, self.history = data
+                for doc in self.docs if docs is None else docs:
+                    self.outcomes.pop(doc, None)
+                    self._paint(doc)
+                self.status.set(f"이력 {removed}건을 지웠습니다. 원본과 저장된 Markdown은 유지했습니다.")
             elif kind == "progress":
                 doc, status = data
                 self._paint(doc, status)
@@ -371,19 +499,29 @@ class FolderPanel(ttk.Frame):
                 self.bar.configure(value=self.done)
                 self._paint(item.document)
             elif kind == "summary":
-                results = data[0]
-                success = sum(r.report.ok for r in results)
-                text = f"변환 완료 {success}개   ·   실패 {self.done - success}개"
+                results, self.history = data
+                skipped = sum(r.skipped for r in results)
+                failed = sum(not r.report.ok for r in results)
+                fallback = sum(r.report.ok and "layout_fallback" in r.report.counts for r in results)
+                text = f"변환 완료 {self.done - skipped - failed}개   ·   실패 {failed}개"
+                if skipped:
+                    text += f"   ·   건너뜀 {skipped}개"
+                if fallback:
+                    text += f"   ·   OCR 중단 후 좌표 판별 {fallback}개"
                 if self.done < self.total:
                     text += f"   ·   미처리 {self.total - self.done}개"
-                self.status.set(text + "      상태나 저장 파일을 클릭하면 상세 결과가 열립니다.")
+                if self.history.warning or any(HISTORY_WARNING in r.report.warnings for r in results):
+                    text += "   ·   이력 저장 상태를 확인하세요."
+                self.status.set(text + "      상태를 클릭하면 상세 결과가 열립니다.")
             elif kind == "error":
                 self.status.set(data[0])
                 self.empty.configure(text=data[0])
             elif kind == "end":
                 self.busy = False
-                for doc in self.selected - self.outcomes.keys():
-                    self._paint(doc, "미처리")
+                self.clearing = False
+                if self.total and self.done < self.total:
+                    for doc in self.selected - self.outcomes.keys():
+                        self._paint(doc, "미처리")
                 self.on_busy(False)
                 self.refresh()
                 return

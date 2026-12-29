@@ -57,16 +57,21 @@ def read_image(path: Path, builder: Builder, language: str) -> None:
     builder.report.warn("OCR 결과의 띄어쓰기와 숫자를 확인하세요. 이미지의 표 구조는 복원하지 않습니다.")
 
 
-def slide_words(slide, workspace: Path, aspect: float, language: str) -> list[Box]:
+def slide_words(slide, workspace: Path, aspect: float, language: str, report: Report) -> list[Box] | None:
     """Inspect only OCR word positions. Never use OCR as substitute Office text."""
     width = round(1600 * min(1.0, aspect))
     height = round(1600 * min(1.0, 1.0 / aspect))
-    path = workspace / f"slide-{int(slide.SlideIndex)}.png"
+    number = int(slide.SlideIndex)
+    # PowerPoint can open a presentation but fail to export a longer PNG path.
+    path = workspace / f"{number}.png"
     if path.exists() or path.is_symlink():
         raise FileExistsError
+    step = "임시 PNG 내보내기"
     try:
         slide.Export(str(path), "PNG", width, height)
+        step = "Windows OCR 인식"
         result, w, h = asyncio.run(_recognize(path, language))
+        step = "인식된 글자 위치 확인"
         boxes = []
         for line in result.lines:
             for word in line.words:
@@ -74,7 +79,11 @@ def slide_words(slide, workspace: Path, aspect: float, language: str) -> list[Bo
                 rect = word.bounding_rect
                 boxes.append(Box(rect.x / w, rect.y / h, (rect.x + rect.width) / w, (rect.y + rect.height) / h))
         return boxes
-    except ImportError:
-        raise Stop("OCR_DEPENDENCY", "배치 OCR에는 Python 3.11 이상과 requirements.txt의 winrt 패키지가 필요합니다.") from None
+    except Exception as exc:  # noqa: BLE001 - isolate native PNG/OCR errors, never Office text or policy checks
+        report.skip_layout_ocr(f"슬라이드 {number} · {step}", exc)
+        return None
     finally:
-        path.unlink(missing_ok=True)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            raise Stop("OCR_CLEANUP", "임시 PNG를 삭제할 수 없습니다. 저장 폴더를 확인하세요.") from None

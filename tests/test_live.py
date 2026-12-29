@@ -70,7 +70,7 @@ class DesktopTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertFalse(panel.busy)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch("nasca_md.history._history_dir", return_value=Path(tmp)):
             base = Path(tmp)
             for team in ("A", "B"):
                 source = base / team / "설계" / "검토.docx"
@@ -103,6 +103,52 @@ class DesktopTests(unittest.TestCase):
             wait_for_idle()
             self.assertEqual(len(panel.docs), 2)
             self.assertFalse(panel.selected)
+            self.assertEqual(panel.tree.set("1", "stage"), "변환됨")
+            panel.tree.focus("1")
+            with patch("nasca_md.folder_gui.messagebox.showinfo") as details:
+                panel._details()
+                info = details.call_args.args[1]
+                self.assertIn("현재 원본", info)
+                self.assertIn("변환 당시", info)
+                self.assertIn(str(target.relative_to(base)), info)
+            self.assertFalse(panel.selected)
+            panel.new_btn.invoke()
+            self.assertEqual(panel.selected, {panel.docs[0]})
+            panel.all_btn.invoke()
+            panel.confirm.invoke()
+            with patch("nasca_md.folder_gui.messagebox.askyesnocancel", return_value=None):
+                panel.convert_btn.invoke()
+            self.assertFalse(panel.busy)
+            self.assertEqual(list((base / "output").rglob("*.md")), [target])
+            with patch("nasca_md.folder_gui.messagebox.askyesnocancel", return_value=False) as confirm:
+                panel.convert_btn.invoke()
+                self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            wait_for_idle()
+            self.assertEqual(panel.tree.set("1", "stage"), "건너뜀")
+            self.assertEqual(panel.tree.set("0", "stage"), "완료")
+            self.assertEqual(len(list((base / "output").rglob("*.md"))), 2)
+            panel.select([panel.docs[1]])
+            panel.confirm.invoke()
+            with patch("nasca_md.folder_gui.messagebox.askyesnocancel", return_value=True):
+                panel.convert_btn.invoke()
+            wait_for_idle()
+            self.assertTrue(target.with_name("검토 (2).md").is_file())
+            files = {p: p.read_bytes() for p in base.rglob("*") if p.suffix in (".docx", ".md")}
+            with patch("nasca_md.folder_gui.messagebox.askyesno", return_value=False):
+                panel.history_menu.invoke(0)
+            self.assertEqual(panel.history.total, 2)
+            with patch("nasca_md.folder_gui.messagebox.askyesno", return_value=True):
+                panel.history_menu.invoke(0)
+                wait_for_idle()
+                self.assertEqual(set(panel.history.records), {panel.docs[0]})
+                self.assertEqual(panel.tree.set("1", "stage"), "대기")
+                panel.history_menu.invoke(1)
+                wait_for_idle()
+            panel.reload_btn.invoke()
+            wait_for_idle()
+            self.assertEqual(panel.history.total, 0)
+            self.assertIn("disabled", panel.history_btn.state())
+            self.assertEqual({p: p.read_bytes() for p in files}, files)
 
     def test_gui_preview_save_and_clear(self):
         from nasca_md.gui import App, tk

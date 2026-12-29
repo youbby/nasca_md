@@ -10,6 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
+from .history import (
+    HISTORY_WARNING,
+    Previous,
+    begin_tracking,
+    load_history,
+    output_name,
+    remember,
+)
+from .history import is_link as _link
 from .model import FOLDER_FORMATS, Report, Result, Stop
 from .service import TIMEOUT, analyze, save_markdown
 
@@ -28,6 +37,7 @@ class Options:
     layout_ocr: bool = False
     language: str = "ko"
     timeout: int = TIMEOUT
+    reconvert: frozenset[Document] = frozenset()
 
 
 @dataclass
@@ -36,14 +46,15 @@ class Outcome:
     report: Report
     target: Path | None = None
 
+    @property
+    def skipped(self) -> bool:
+        return self.report.code == "SKIPPED"
 
-def _link(path: Path) -> bool:
-    if path.is_symlink():
-        return True
-    if hasattr(path, "is_junction"):
-        return path.is_junction()
-    # Python prior to 3.12 does not expose Path.is_junction().
-    return os.name == "nt" and path.exists() and getattr(path.lstat(), "st_reparse_tag", 0) == 0xA0000003
+    @classmethod
+    def skip(cls, doc: Document, target: Path) -> Outcome:
+        report = Report("convert", format=doc.path.suffix[1:].lower(), ok=True, code="SKIPPED")
+        report.message = "선택한 문서를 다시 열거나 변환하지 않았습니다."
+        return cls(doc, report, target)
 
 
 def _document(path: Path) -> Document | None:
@@ -131,21 +142,25 @@ def _input_path(doc: Document, folder: Path) -> Path:
     return relative
 
 
-def _save_unique(result: Result, folder: Path, stem: str) -> tuple[Report, Path | None]:
+def _save_unique(result: Result, folder: Path, stem: str) -> tuple[Report, Path | None, int]:
     for number in itertools.count(1):
-        name = f"{stem}.md" if number == 1 else f"{stem} ({number}).md"
-        target = folder / name
+        target = folder / output_name(stem, number)
         if target.exists() or target.is_symlink():
             continue
         report = save_markdown(result, target)
         if report.stage == "write" and report.code == "EXISTS":
             continue  # another writer created the name just before exclusive open
-        return report, target if report.ok or report.stage == "verify" else None
+        return report, target if report.ok or report.stage == "verify" else None, number
 
 
-def _convert(doc: Document, folder: Path, options: Options, progress: Callable[[str], None]) -> Outcome:
+def _convert(
+    doc: Document, folder: Path, options: Options, progress: Callable[[str], None], previous: Previous | None,
+) -> Outcome:
     relative = _input_path(doc, folder)
+    if previous and previous.unchanged and doc not in options.reconvert:
+        return Outcome.skip(doc, previous.target)
     output = _destination(folder, relative)
+    begin_tracking(folder)
     use_ocr = options.layout_ocr and FOLDER_FORMATS[doc.path.suffix.lower()] == "PowerPoint"
     progress("변환 중")
     result = analyze(
@@ -157,7 +172,9 @@ def _convert(doc: Document, folder: Path, options: Options, progress: Callable[[
     progress("저장 확인 중")
     # Ensure the selected snapshot still matches after a long Office job.
     _input_path(doc, folder)
-    report, target = _save_unique(result, _destination(folder, relative), doc.path.stem)
+    report, target, number = _save_unique(result, _destination(folder, relative), doc.path.stem)
+    if report.ok and not remember(folder, doc, number):
+        report.warn(HISTORY_WARNING)
     return Outcome(doc, report, target)
 
 
@@ -176,7 +193,11 @@ def convert_selected(
         raise Stop("TIMEOUT_RANGE", "시간 제한은 1~3600초로 설정하세요.")
     folder = folder.absolute()
     seen = set()
-    for doc in tuple(selected):
+    chosen = tuple(selected)
+    # Consult verified history again at the start of a job. A result may have
+    # been saved by another job since the selection was displayed.
+    prior = load_history(folder, list(chosen), discover=False)
+    for doc in chosen:
         if stop is not None and stop.is_set():
             return
         if doc.path in seen:
@@ -188,7 +209,7 @@ def convert_selected(
                 on_progress(current, status)
 
         try:
-            outcome = _convert(doc, folder, options, progress)
+            outcome = _convert(doc, folder, options, progress, prior.records.get(doc))
         except Exception as exc:  # noqa: BLE001 - isolate a failed document and hide native messages
             report = Report("convert")
             report.fail(exc)

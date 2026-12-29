@@ -7,13 +7,34 @@ import os
 import subprocess
 import sys
 import tempfile
-from contextlib import nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 
 from .model import Report, Result, Stop
 
 ROOT = Path(__file__).resolve().parents[1]
 TIMEOUT = 120
+
+
+@contextmanager
+def _layout_workspace(output: Path | None):
+    """The parent owns the scratch directory, including on worker timeout."""
+    if output is None:
+        yield None, None
+        return
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix=".slide-", dir=output.absolute())
+    except OSError as exc:
+        # The final Markdown path can be usable even if a deeper PNG path is not.
+        yield None, exc
+        return
+    try:
+        yield scratch.name, None
+    finally:
+        try:
+            scratch.cleanup()
+        except OSError:
+            raise Stop("OCR_CLEANUP", "임시 OCR 폴더를 삭제할 수 없습니다. 저장 위치를 확인하세요.") from None
 
 
 def analyze(
@@ -40,12 +61,7 @@ def analyze(
             mode != "convert" or not approved or path.suffix.lower() not in {".ppt", ".pptx"}
         ):
             raise Stop("INVALID_LAYOUT", "슬라이드 배치 OCR은 승인된 PPT, PPTX 변환에만 사용할 수 있습니다.")
-        # The parent owns cleanup, including when a timed-out worker is killed.
-        workspace = (
-            tempfile.TemporaryDirectory(prefix=".slide-", dir=layout_output.absolute())
-            if layout_output is not None else nullcontext()
-        )
-        with workspace as tmp:
+        with _layout_workspace(layout_output) as (tmp, scratch_error):
             request["layout_dir"] = tmp
             proc = subprocess.run(
                 [sys.executable, str(ROOT / "run.py"), "--worker"],
@@ -60,6 +76,8 @@ def analyze(
             raise Stop("WORKER", "작업 프로세스가 종료되었습니다. Python 및 Office 환경을 확인하세요.")
         payload = json.loads(proc.stdout)
         result = Result(Report(**payload["report"]), payload["markdown"], payload["plain"])
+        if scratch_error is not None:
+            result.report.skip_layout_ocr("임시 폴더 준비", scratch_error)
         if mode == "probe" or not result.report.ok:
             return Result(result.report)
         return result
