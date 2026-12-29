@@ -39,19 +39,33 @@ class OutputNavigationTests(unittest.TestCase):
         for name in ("a.docx", ".slide-tmp/메모.md", "확인.md.txt", "~$임시.md", "바로가기/기밀.md"):
             self.make(name)
         with (
-            patch("nasca_md.md_view.is_link", side_effect=lambda p: p.name == "바로가기"),
+            patch("nasca_md.files.is_link", side_effect=lambda p: p.name == "바로가기"),
             patch.object(Path, "open", side_effect=AssertionError("opened contents while browsing")),
         ):
             files, skipped = output_files(self.root)
         self.assertEqual(files, expected)
         self.assertEqual(skipped, 0)
 
+    def test_cancelled_navigation_discards_partial_results(self):
+        cancel = Event()
+        self.make("파일.md")
+        self.make("하위/문서.md")
+
+        def cancel_on_subfolder(path):
+            if path.name == "하위":
+                cancel.set()
+            return False
+
+        with patch("nasca_md.files.is_link", side_effect=cancel_on_subfolder):
+            self.assertEqual(output_files(self.root, cancel), ([], 0))
+        self.assertTrue(cancel.is_set())
+
     def test_utf8_read_only_and_recheck_navigation_root(self):
         data = b"\xef\xbb\xbf" + "# 제목\r\n\r\n정상 본문".encode()
         file = self.make("부서/공유.md", data)
         self.assertEqual(read_source(file, self.root), "# 제목\n\n정상 본문")
         self.assertEqual(file.read_bytes(), data)
-        with patch("nasca_md.md_view.is_link", side_effect=lambda p: p.name == "부서"), self.assertRaises(Stop):
+        with patch("nasca_md.files.is_link", side_effect=lambda p: p.name == "부서"), self.assertRaises(Stop):
             read_source(file, self.root)
         outside = self.base / "외부.md"
         outside.write_text("# 외부", encoding="utf-8")

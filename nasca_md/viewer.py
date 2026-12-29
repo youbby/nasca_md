@@ -9,11 +9,12 @@ from functools import lru_cache
 from pathlib import Path
 from tkinter import filedialog, font, ttk
 
+from .files import available_output
 from .html_export import render_html, save_html
 from .md_view import output_files, parse, read_source
 from .model import Stop
 from .reading import ReadingPane
-from .theme import BG, FONT, HEADER, PANEL, TAB, TEXT, icon, status_bar
+from .theme import BG, FONT, HEADER, PANEL, TAB, TEXT, icon, pack_scrolled, status_bar
 
 MODES = {"read": "읽기", "md": "MD 원문", "html": "HTML 코드"}
 
@@ -105,7 +106,7 @@ class MarkdownViewer(ttk.Frame):
         self.tree.tag_configure("message", foreground="#46536b")
         self.tree.bind("<<TreeviewSelect>>", self._selected)
         self.tree.bind("<Return>", self._selected)
-        self._scrollbars(parent, self.tree)
+        pack_scrolled(self.tree)
 
     def toggle_navigation(self):
         hidden = self.tk.getboolean(self.split.panecget(self.left, "hide"))
@@ -115,15 +116,6 @@ class MarkdownViewer(ttk.Frame):
         for node in self.nodes.values():
             if node not in self.paths:
                 self.tree.item(node, open=opened)
-
-    @staticmethod
-    def _scrollbars(parent, widget):
-        x = ttk.Scrollbar(parent, orient="horizontal", command=widget.xview)
-        y = ttk.Scrollbar(parent, orient="vertical", command=widget.yview)
-        widget.configure(xscrollcommand=x.set, yscrollcommand=y.set)
-        x.pack(side="bottom", fill="x")
-        y.pack(side="right", fill="y")
-        widget.pack(fill="both", expand=True)
 
     def _reader(self, parent, family):
         title = ttk.Frame(parent, style="Band.TFrame", padding=(0, 2, 3, 0))
@@ -168,7 +160,7 @@ class MarkdownViewer(ttk.Frame):
         ttk.Separator(parent).pack(fill="x")
         self.text = ReadingPane(parent, family)
         self.text.bind("<Control-MouseWheel>", lambda e: self.zoom(1 if e.delta > 0 else -1))
-        self._scrollbars(parent, self.text)
+        pack_scrolled(self.text)
         self.hint = ttk.Label(self.text, style="Empty.TLabel", justify="center", anchor="center")
         self.controls = (self.close_btn, self.prev_btn, self.next_btn, self.minus, self.reset_zoom, self.plus,
                          self.search, self.view_btn, self.raw_btn, self.html_btn, self.copy_btn, self.save_btn)
@@ -340,7 +332,7 @@ class MarkdownViewer(ttk.Frame):
             self.tree.focus(iid)
             self.tree.see(iid)
 
-    def _selected(self, event=None):
+    def _selected(self, _event=None):
         selection = self.tree.selection()
         if selection and (path := self.paths.get(selection[0])) and path != self.path:
             self.open_file(path, linked=True)
@@ -460,11 +452,7 @@ class MarkdownViewer(ttk.Frame):
         if not self.path or not self.blocks or "html" in self.jobs:
             return
         source = self.path
-        target = source.with_suffix(".html")
-        number = 2
-        while target.exists():
-            target = source.with_name(f"{source.stem} ({number}).html")
-            number += 1
+        target, _ = available_output(source.with_suffix(".html"))
         chosen = filedialog.asksaveasfilename(
             parent=self, title="HTML 파일 저장", initialdir=str(source.parent), initialfile=target.name,
             defaultextension=".html", filetypes=[("HTML", "*.html")], confirmoverwrite=False,
@@ -506,11 +494,12 @@ class MarkdownViewer(ttk.Frame):
             content = self.html if mode == "html" else self.source
             self.status.set(f"{MODES[mode]}   ·   {len(content):,}자   ·   {self.text.size}pt")
 
-    def focus_search(self, event=None):
+    def focus_search(self):
         if self.source:
             self.search.focus_set()
             self.search.selection_range(0, "end")
             return "break"
+        return None
 
     def find(self, backwards=False):
         if not self.source or not self.query.get():

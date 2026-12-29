@@ -12,7 +12,17 @@ from .diagnostics import doctor, environment_text, summary
 from .folder_gui import FolderPanel
 from .model import IMAGES, OFFICE, Report, Result, Stop
 from .service import ROOT, analyze, save_markdown, save_report
-from .theme import BG, FONT, PANEL, SELECTION, TEXT, icon, status_bar, styles
+from .theme import (
+    BG,
+    FONT,
+    PANEL,
+    SELECTION,
+    TEXT,
+    icon,
+    pack_scrolled,
+    status_bar,
+    styles,
+)
 from .viewer import MarkdownViewer
 
 
@@ -221,14 +231,7 @@ class App:
             spacing3=4,
             state="disabled",
         )
-        y = ttk.Scrollbar(container, orient="vertical", command=box.yview)
-        y.pack(side="right", fill="y")
-        box.configure(yscrollcommand=y.set)
-        if code:
-            x = ttk.Scrollbar(container, orient="horizontal", command=box.xview)
-            x.pack(side="bottom", fill="x")
-            box.configure(xscrollcommand=x.set)
-        box.pack(expand=True, fill="both")
+        pack_scrolled(box, horizontal=code)
         return box
 
     @staticmethod

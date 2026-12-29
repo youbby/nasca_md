@@ -7,15 +7,13 @@ import os
 import re
 import sqlite3
 import stat
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-from .model import Stop
-
-if TYPE_CHECKING:
-    from .batch import Document
+from . import files
+from .model import Document, Stop
 
 HISTORY_WARNING = "변환 이력을 저장하지 못했습니다. 저장한 Markdown은 그대로 유지됩니다."
 
@@ -52,36 +50,21 @@ def _database(folder: Path) -> Path:
     return _history_dir() / (_key(folder.absolute()).hex() + ".sqlite3")
 
 
-def is_link(path: Path) -> bool:
-    if path.is_symlink():
-        return True
-    if hasattr(path, "is_junction"):
-        return path.is_junction()
-    return os.name == "nt" and path.exists() and getattr(path.lstat(), "st_reparse_tag", 0) == 0xA0000003
-
-
-def output_name(stem: str, number: int) -> str:
-    return f"{stem}.md" if number == 1 else f"{stem} ({number}).md"
-
-
 def _target(folder: Path, relative: Path, number: int) -> Path:
-    return folder / "output" / relative.parent / output_name(relative.stem, number)
+    return files.numbered_path(folder / "output" / relative.with_suffix(".md"), number)
 
 
 def _usable(folder: Path, path: Path) -> bool:
-    parent = folder
     try:
-        for part in path.parent.relative_to(folder).parts:
-            parent /= part
-            if is_link(parent):
-                return False
+        if files.crosses_link(folder, path.parent):
+            return False
         info = path.lstat()
         return stat.S_ISREG(info.st_mode) and info.st_size > 0
     except OSError:
         return False
 
 
-def _legacy(folder: Path, docs: list[Document]):
+def _legacy(folder: Path, docs: Sequence[Document]):
     """Recognize pre-history outputs by name and time only, never as verified conversions."""
     groups = {}
     for doc in docs:
@@ -91,7 +74,7 @@ def _legacy(folder: Path, docs: list[Document]):
         directory = folder / "output" / parent
         matches = {}
         try:
-            if any(is_link(p) for p in (directory, *directory.parents) if p.is_relative_to(folder / "output")):
+            if files.crosses_link(folder, directory):
                 continue
             for file in directory.iterdir():
                 if file.suffix.lower() != ".md" or not _usable(folder, file):
@@ -147,7 +130,7 @@ def remember(folder: Path, doc: Document, number: int) -> bool:
     return True
 
 
-def load_history(folder: Path, docs: list[Document], *, discover: bool = True) -> History:
+def load_history(folder: Path, docs: Sequence[Document], *, discover: bool = True) -> History:
     database = _database(folder)
     try:
         if not database.exists():
@@ -183,7 +166,7 @@ def load_history(folder: Path, docs: list[Document], *, discover: bool = True) -
         return History(warning="로컬 이력을 읽을 수 없습니다. 기존 결과를 확인한 뒤 변환하세요.")
 
 
-def clear_history(folder: Path, docs: list[Document] | None = None) -> int:
+def clear_history(folder: Path, docs: Sequence[Document] | None = None) -> int:
     """Keep the empty database so intentionally forgotten Markdown isn't imported again."""
     database = _database(folder)
     try:

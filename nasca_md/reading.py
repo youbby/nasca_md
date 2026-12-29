@@ -170,14 +170,14 @@ class ReadingPane(tk.Text):
         finally:
             self.configure(state="disabled")
 
-    def find(self, query, backwards=False, reset=False):
+    def find(self, query, backwards=False):
         active = self.tag_ranges("match")
         self.tag_remove("match", "1.0", "end")
         if not query:
             return False
         origin = "end-1c" if backwards else "1.0"
         limit = "1.0" if backwards else "end-1c"
-        start = origin if reset or not active else active[0 if backwards else 1]
+        start = active[0 if backwards else 1] if active else origin
         count = tk.IntVar(master=self)
         pos = self.search(query, start, limit, backwards=backwards, nocase=True, count=count)
         if not pos and start != origin:

@@ -1,8 +1,9 @@
-"""Allowlisted diagnostics. Original COM messages can contain paths and document text."""
+"""Document identity and content-free diagnostic records used throughout the app."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 FOLDER_FORMATS = {".doc": "Word", ".docx": "Word", ".ppt": "PowerPoint", ".pptx": "PowerPoint"}
@@ -36,6 +37,14 @@ HINTS = {
     "verify": "저장한 파일을 다시 읽어 확인하지 못했습니다.",
     "worker": "작업 프로세스와 Office 창을 확인하세요.",
 }
+
+
+@dataclass(frozen=True)
+class Document:
+    path: Path
+    size: int
+    modified: int
+    identity: int
 
 
 class Stop(Exception):

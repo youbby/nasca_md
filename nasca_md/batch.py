@@ -2,33 +2,16 @@
 
 from __future__ import annotations
 
-import itertools
-import os
 import stat
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
-from .history import (
-    HISTORY_WARNING,
-    Previous,
-    begin_tracking,
-    load_history,
-    output_name,
-    remember,
-)
-from .history import is_link as _link
-from .model import FOLDER_FORMATS, Report, Result, Stop
+from . import files
+from .history import HISTORY_WARNING, Previous, begin_tracking, load_history, remember
+from .model import FOLDER_FORMATS, Document, Report, Result, Stop
 from .service import TIMEOUT, analyze, save_markdown
-
-
-@dataclass(frozen=True)
-class Document:
-    path: Path
-    size: int
-    modified: int
-    identity: int
 
 
 @dataclass(frozen=True)
@@ -72,34 +55,18 @@ def _document(path: Path) -> Document | None:
 def scan_folder(
     folder: Path, *, stop: Event | None = None, on_skip: Callable[[], None] | None = None,
 ) -> list[Document]:
-    """Iterative walk. Read metadata only, never follow directory links or our output tree."""
+    """Read source metadata only. The top-level output folder belongs to the viewer."""
     folder = folder.absolute()
-    pending = [folder]
     docs = []
-    while pending:
-        if stop is not None and stop.is_set():
-            raise Stop("CANCELLED", "폴더 검색을 중지했습니다.")
-        current = pending.pop()
+
+    def is_output(path: Path) -> bool:
+        return path.parent == folder and path.name.casefold() == "output"
+
+    for path in files.walk_files(folder, skip_directory=is_output, stop=stop, on_skip=on_skip):
         try:
-            with os.scandir(current) as entries:
-                for entry in entries:
-                    if stop is not None and stop.is_set():
-                        raise Stop("CANCELLED", "폴더 검색을 중지했습니다.")
-                    if current == folder and entry.name.casefold() == "output":
-                        continue
-                    path = Path(entry.path)
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            if not _link(path):
-                                pending.append(path)
-                        elif (doc := _document(path)) is not None:
-                            docs.append(doc)
-                    except OSError:
-                        if on_skip:
-                            on_skip()
+            if (doc := _document(path)) is not None:
+                docs.append(doc)
         except OSError:
-            if current == folder:
-                raise
             if on_skip:
                 on_skip()
     return sorted(docs, key=lambda doc: (str(doc.path).casefold(), str(doc.path)))
@@ -107,7 +74,7 @@ def scan_folder(
 
 def _directory(parent: Path, name: str) -> Path:
     folder = parent / name
-    if _link(folder):
+    if files.is_link(folder):
         raise Stop("OUTPUT_LINK", "출력 폴더가 연결된 경로입니다. 일반 폴더를 사용하세요.")
     if folder.exists() and not folder.is_dir():
         raise Stop("OUTPUT_DIR", "출력 폴더 위치에 같은 이름의 파일이 있습니다.")
@@ -128,11 +95,8 @@ def _input_path(doc: Document, folder: Path) -> Path:
     relative = doc.path.relative_to(folder)
     if not relative.parts or ".." in relative.parts or relative.parts[0].casefold() == "output":
         raise Stop("OUTSIDE", "입력 폴더의 원본 파일을 선택하세요.")
-    source = folder
-    for name in relative.parent.parts:
-        source = source / name
-        if _link(source):
-            raise Stop("CHANGED", "입력 폴더 경로가 변경되었습니다. 새로고침하세요.")
+    if files.crosses_link(folder, doc.path.parent):
+        raise Stop("CHANGED", "입력 폴더 경로가 변경되었습니다. 새로고침하세요.")
     try:
         current = _document(doc.path)
     except FileNotFoundError:
@@ -143,13 +107,14 @@ def _input_path(doc: Document, folder: Path) -> Path:
 
 
 def _save_unique(result: Result, folder: Path, stem: str) -> tuple[Report, Path | None, int]:
-    for number in itertools.count(1):
-        target = folder / output_name(stem, number)
-        if target.exists() or target.is_symlink():
-            continue
+    original = folder / f"{stem}.md"
+    number = 1
+    while True:
+        target, number = files.available_output(original, number)
         report = save_markdown(result, target)
         if report.stage == "write" and report.code == "EXISTS":
-            continue  # another writer created the name just before exclusive open
+            number += 1  # another writer claimed this name before the exclusive open
+            continue
         return report, target if report.ok or report.stage == "verify" else None, number
 
 
@@ -196,7 +161,7 @@ def convert_selected(
     chosen = tuple(selected)
     # Consult verified history again at the start of a job. A result may have
     # been saved by another job since the selection was displayed.
-    prior = load_history(folder, list(chosen), discover=False)
+    prior = load_history(folder, chosen, discover=False)
     for doc in chosen:
         if stop is not None and stop.is_set():
             return

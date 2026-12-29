@@ -120,28 +120,40 @@ def status_bar(parent, variable, *fields):
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", pady=2)
         content = {"textvariable": value} if isinstance(value, tk.Variable) else {"text": value}
         ttk.Label(bar, style="Status.TLabel", **content).pack(side="left")
-    return bar
+
+
+def pack_scrolled(widget, *, horizontal=True, on_scroll=None):
+    """Pack a tree or text area together with the scrollbars it needs."""
+    def scrollbar(side, axis, orient, view):
+        bar = ttk.Scrollbar(widget.master, orient=orient, command=view)
+        bar.pack(side=side, fill=axis)
+        if on_scroll is None:
+            return bar.set
+
+        def update(first, last):
+            bar.set(first, last)
+            on_scroll()
+
+        return update
+
+    if horizontal:
+        widget.configure(xscrollcommand=scrollbar("bottom", "x", "horizontal", widget.xview))
+    widget.configure(yscrollcommand=scrollbar("right", "y", "vertical", widget.yview))
+    widget.pack(fill="both", expand=True)
 
 
 class GridTree(ttk.Treeview):
     """Draw cell dividers only across the visible rows of a flat document list."""
 
-    def add_scrollbars(self):
+    def __init__(self, parent, **options):
+        super().__init__(parent, **options)
         self._redraw = None
         self._rules = []
-        for axis, side, orient in (("x", "bottom", "horizontal"), ("y", "right", "vertical")):
-            bar = ttk.Scrollbar(self.master, orient=orient, command=getattr(self, axis + "view"))
-            bar.pack(side=side, fill=axis)
-            self.configure(**{axis + "scrollcommand": self._on_scroll(bar)})
         for event in ("<Configure>", "<Map>", "<ButtonRelease-1>", "<B1-Motion>"):
             self.bind(event, self._schedule, add="+")
 
-    def _on_scroll(self, bar):
-        def set_view(start, end):
-            bar.set(start, end)
-            self._schedule()
-
-        return set_view
+    def pack_table(self):
+        pack_scrolled(self, on_scroll=self._schedule)
 
     def _schedule(self, _event=None):
         if self._redraw is None:
@@ -172,7 +184,7 @@ class GridTree(ttk.Treeview):
                 "<Button-1>", x=e.widget.winfo_x() + e.x, y=e.widget.winfo_y() + e.y
             ))
             self._rules.append(rule)
-        for rule, (x, y, w, h) in zip(self._rules, segments):
+        for rule, (x, y, w, h) in zip(self._rules, segments, strict=False):
             rule.place(x=x, y=y, width=w, height=h)
         for rule in self._rules[len(segments):]:
             rule.place_forget()

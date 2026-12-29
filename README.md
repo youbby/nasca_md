@@ -218,7 +218,7 @@ python run.py convert '.\examples\sample.png' --approved --lang ko -o '.\ocr-tes
 - **사내 관리 환경**에서는 해당 Python 버전에 맞는 패키지를 승인된 경로로 준비하세요. 직접 설치할 수 없다면 담당자에게 `requirements.txt` 한 개를 전달하세요. `requirements-dev.txt`는 개발용이므로 실행할 때 필요하지 않습니다.
 - **오프라인 준비**는 Windows용 CPython 3.14 x64와 pip, 같은 `requirements.txt`에 맞는 승인된 `wheelhouse/`가 있을 때만 사용합니다. [setup_offline.py](setup_offline.py)를 한 번 실행하면 로컬 휠의 해시를 검증하고 `vendor/cp314-win_amd64/`에 패키지를 둡니다. 시스템 Python의 설치 폴더는 변경하지 않습니다. 이미 준비한 `vendor/`를 같은 환경으로 옮길 때는 `run.py`와 같은 폴더에 두세요.
 
-Git 저장소에는 `vendor/`, `wheelhouse/`, `examples/`가 포함되지 않습니다. 기존 `run.cmd`와 `setup_offline.cmd`는 각각 같은 이름의 Python 파일을 실행하는 선택 사항입니다.
+Git 저장소에는 `vendor/`, `wheelhouse/`, `examples/`가 포함되지 않습니다. 평소에는 `run.py`만 실행하면 됩니다.
 
 ## 개발 및 회귀 테스트
 
@@ -234,4 +234,15 @@ Remove-Item Env:\NASCA_MD_LIVE
 
 기본 테스트는 모의 Office 객체와 임시 파일을 사용하며 별도 Python 프로세스의 Markdown 읽기도 검사합니다. `NASCA_MD_LIVE=1`은 추가로 예제만 실제 Office와 한국어 OCR으로 읽고 저장 결과와 원본 보존, GUI의 하위 폴더 선택 변환과 미리보기·저장·초기화를 확인합니다. Office 언어, 지역 설정, OCR 버전에 따라 예제 출력이 다를 수 있습니다.
 
-폴더 검색과 선택 변환은 `nasca_md/batch.py`, 변환 이력은 `history.py`, 화면은 `folder_gui.py`와 `gui.py`에서 처리합니다. `office.py`는 Office 연결과 열기 옵션, `readers.py`는 Word와 Excel, `powerpoint.py`와 `layout.py`는 슬라이드 구조와 읽기 순서, `markdown.py`는 문자 정리와 출력 형식, `service.py`는 작업 격리와 저장 검증을 담당합니다. `theme.py`는 GXW 스타일의 공통 화면 요소, `viewer.py`는 탐색기와 뷰어 조작을 담당합니다. `md_view.py`가 해석한 문서 구조를 `reading.py`와 `html_export.py`에서 읽기 화면과 HTML로 각각 변환합니다.
+### 주요 모듈
+
+| 기능 | `nasca_md/` 안의 파일 |
+| --- | --- |
+| 하위 폴더 검색, 중복 파일명 처리, UTF-8 저장과 검증 | `files.py` |
+| 선택한 문서 변환과 이력 관리 | `batch.py`, `history.py` |
+| 작업 프로세스 실행과 결과 처리 | `service.py`, `worker.py` |
+| Office 연결과 Word·Excel 읽기 | `office.py`, `readers.py` |
+| 슬라이드 구조와 읽기 순서 판별, 선택적 OCR | `powerpoint.py`, `layout.py`, `ocr.py` |
+| 문자 정리와 Markdown 생성 | `markdown.py` |
+| 기본 화면, 폴더 변환 탭, 공통 스타일 | `gui.py`, `folder_gui.py`, `theme.py` |
+| MD 탐색과 분석, 읽기 화면, HTML 내보내기 | `viewer.py`, `md_view.py`, `reading.py`, `html_export.py` |

@@ -8,9 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nasca_md.__main__ import main
+from nasca_md.files import available_output, matches_utf8, write_new
 from nasca_md.markdown import MAX_COLUMNS, Builder, clean, escape
 from nasca_md.model import Report, Result, Stop
-from nasca_md.service import analyze, report_json, save_markdown, save_report, write_new
+from nasca_md.service import analyze, report_json, save_markdown, save_report
 from nasca_md.worker import process
 
 
@@ -200,9 +201,30 @@ class OperationTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             save_report(saved, diag)
 
+    def test_utf8_chunks_preserve_exact_bytes_and_detect_a_changed_tail(self):
+        path = self.root / "긴 문서.md"
+        prefix = "가" * 65_535 + "🔎"
+        source = prefix + "끝\r\n"
+        write_new(path, source, ".md")
+        self.assertEqual(path.read_bytes(), source.encode("utf-8"))
+        self.assertTrue(matches_utf8(path, source))
+        for suffix in ("앞\r\n", "끝\r", "끝\r\n "):
+            with self.subTest(suffix=suffix):
+                self.assertFalse(matches_utf8(path, prefix + suffix))
+
+    def test_available_output_preserves_dots_and_only_suggests_a_name(self):
+        for extension in (".md", ".html"):
+            original = self.root / ("보고서.v2" + extension)
+            self.assertEqual(available_output(original), (original, 1))
+            original.touch()
+            (self.root / ("보고서.v2 (2)" + extension)).touch()
+            target, number = available_output(original)
+            self.assertEqual((target.name, number), ("보고서.v2 (3)" + extension, 3))
+            self.assertFalse(target.exists())
+
     def test_failed_write_removes_own_partial_result(self):
         path = self.root / "new.md"
-        with patch("nasca_md.service.os.fsync", side_effect=OSError("private")), self.assertRaises(OSError):
+        with patch("nasca_md.files.os.fsync", side_effect=OSError("private")), self.assertRaises(OSError):
             write_new(path, "body", ".md")
         self.assertFalse(path.exists())
 

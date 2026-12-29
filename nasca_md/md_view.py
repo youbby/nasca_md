@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -11,7 +10,7 @@ from pathlib import Path
 from threading import Event
 from typing import NamedTuple
 
-from .history import is_link
+from . import files
 from .markdown import MAX_CELLS, MAX_TABLE_DEPTH, decode_references
 from .model import Stop
 
@@ -21,55 +20,45 @@ MAX_VIEW_LINES = 100_000
 
 def output_files(root: Path, cancel: Event | None = None) -> tuple[list[Path], int]:
     """List names only. No document is opened until it is selected."""
-    files = []
     skipped = 0
-    pending = [root]
-    while pending:
-        current = pending.pop()
-        try:
-            if is_link(current):
-                continue
-            with os.scandir(current) as entries:
-                for entry in entries:
-                    if cancel and cancel.is_set():
-                        return [], 0
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            if not entry.name.startswith(".slide-"):
-                                pending.append(Path(entry.path))
-                        elif (
-                            entry.name.lower().endswith(".md") and not entry.name.startswith("~$")
-                            and entry.is_file(follow_symlinks=False)
-                        ):
-                            files.append(Path(entry.path))
-                    except OSError:
-                        skipped += 1
-        except FileNotFoundError:
-            if current != root:
-                skipped += 1
-        except OSError:
-            skipped += 1
+
+    def on_skip():
+        nonlocal skipped
+        skipped += 1
+
+    try:
+        if files.is_link(root):
+            return [], 0
+        entries = files.walk_files(
+            root, skip_directory=lambda p: p.name.startswith(".slide-"), stop=cancel, on_skip=on_skip,
+        )
+        paths = [path for path in entries if path.suffix.casefold() == ".md"]
+    except FileNotFoundError:
+        return [], 0  # No output directory before the first conversion.
+    except OSError:
+        return [], 1
+    except Stop as exc:
+        if exc.code == "CANCELLED":
+            return [], 0
+        raise
 
     def tree_order(path):
         # Show subfolders before files at each level, including deep branches.
         parts = path.relative_to(root).parts
         return [(0, folder.casefold()) for folder in parts[:-1]] + [(1, path.name.casefold())]
 
-    return sorted(files, key=tree_order), skipped
+    return sorted(paths, key=tree_order), skipped
 
 
 def read_source(path: Path, root: Path | None = None) -> str:
     if path.suffix.lower() != ".md" or ":" in path.name:
         raise Stop("NOT_MARKDOWN", "확장자가 .md인 파일을 선택하세요.")
     if root is not None:
-        if not path.is_relative_to(root) or ".." in path.relative_to(root).parts:
+        if root not in path.parents or ".." in path.relative_to(root).parts:
             raise Stop("OUTSIDE", "현재 output 폴더 안의 파일을 선택하세요.")
-        current = root
-        for part in path.relative_to(root).parts:
-            if is_link(current):
-                raise Stop("LINK", "연결된 폴더의 문서는 열 수 없습니다. 목록을 새로고침하세요.")
-            current /= part
-    if is_link(path) or not path.is_file():
+        if files.is_link(root) or files.crosses_link(root, path.parent):
+            raise Stop("LINK", "연결된 폴더의 문서는 열 수 없습니다. 목록을 새로고침하세요.")
+    if files.is_link(path) or not path.is_file():
         raise Stop("NOT_FOUND", "원본 MD 파일을 찾을 수 없습니다. 목록을 새로고침하세요.")
     with path.open("rb") as stream:
         data = stream.read(MAX_VIEW_BYTES + 1)
@@ -214,7 +203,7 @@ class _HtmlTable(HTMLParser):
         self.root = None
         self.count = 0
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag, _attrs):
         if tag == "table":
             if len(self.stack) >= MAX_TABLE_DEPTH:
                 raise ValueError("table depth")
@@ -410,9 +399,9 @@ def table_lines(table: Table, measure, depth=0):
     for index, row in enumerate(rows):
         shade = "header" if index == 0 else "odd" if index % 2 else "even"
         by_line = [[] for _ in range(max(map(len, row)))]
-        for col, (start, cell) in enumerate(zip(starts, row)):
+        for col, (start, cell) in enumerate(zip(starts, row, strict=False)):
             align = table.align[col] if col < len(table.align) else ""
-            for line, runs in zip(by_line, cell):
+            for line, runs in zip(by_line, cell, strict=False):
                 offset = 0
                 if align in ("right", "center") and len(runs) == 1:
                     offset = max(36, widths[col]) - measure(runs[0][1])

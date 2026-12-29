@@ -58,7 +58,7 @@ class FolderTests(unittest.TestCase):
             return real(path)
 
         skipped = Mock()
-        with patch("nasca_md.batch.os.scandir", side_effect=guarded):
+        with patch("nasca_md.files.os.scandir", side_effect=guarded):
             self.assertEqual([f.path.name for f in scan_folder(self.root, on_skip=skipped)], ["가능.docx"])
         skipped.assert_called_once_with()
         stop = Event()
@@ -164,12 +164,12 @@ class FolderTests(unittest.TestCase):
     def test_do_not_follow_redirected_paths(self):
         self.make("원본/a.doc")
         docs = scan_folder(self.root)
-        with patch("nasca_md.batch._link", side_effect=lambda p: p.name == "원본"):
+        with patch("nasca_md.files.is_link", side_effect=lambda p: p.name == "원본"):
             self.assertEqual(scan_folder(self.root), [])
             with patch("nasca_md.batch.analyze") as read:
                 self.assertEqual(next(convert_selected(self.root, docs, self.options)).report.code, "CHANGED")
                 read.assert_not_called()
-        with patch("nasca_md.batch._link", side_effect=lambda p: p.name == "output"):
+        with patch("nasca_md.files.is_link", side_effect=lambda p: p.name == "output"):
             item = next(convert_selected(self.root, docs, self.options))
             self.assertEqual(item.report.code, "OUTPUT_LINK")
         self.assertFalse(self.output.exists())

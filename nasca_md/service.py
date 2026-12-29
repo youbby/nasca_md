@@ -1,15 +1,15 @@
-"""Shared GUI/CLI process isolation and exclusive, explicit output handling."""
+"""Shared GUI and CLI worker isolation, result handling and diagnostics."""
 
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from .files import matches_utf8, write_new
 from .model import Report, Result, Stop
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,37 +91,6 @@ def analyze(
     return Result(report)
 
 
-def check_output(path: Path, suffix: str) -> None:
-    is_reserved = getattr(os.path, "isreserved", lambda _: False)
-    if path.suffix.lower() != suffix or ":" in path.name or is_reserved(path):
-        raise Stop("OUTPUT_TYPE", f"{suffix} 확장자의 일반 파일명을 지정하세요.")
-    if not path.parent.is_dir():
-        raise Stop("OUTPUT_DIR", "저장할 폴더가 없습니다. 기존 폴더를 선택하세요.")
-    if path.exists() or path.is_symlink():
-        raise FileExistsError
-
-
-def write_new(path: Path, text: str, suffix: str) -> None:
-    check_output(path, suffix)
-    data = text.encode("utf-8")
-    # No temporary plaintext copy, no overwrite even if another writer won the race.
-    handle = path.open("xb")
-    try:
-        with handle:
-            if handle.write(data) != len(data):
-                raise OSError("short write")
-            handle.flush()
-            os.fsync(handle.fileno())
-    except Exception:
-        try:
-            path.unlink()
-        except OSError:
-            raise Stop(
-                "PARTIAL", "저장하지 못했습니다. 대상 경로에 불완전한 파일이 남아 있는지 확인하세요."
-            ) from None
-        raise
-
-
 def save_markdown(result: Result, target: Path) -> Report:
     report = Report(**result.report.public())
     if not report.ok:
@@ -133,10 +102,8 @@ def save_markdown(result: Result, target: Path) -> Report:
             raise Stop("NO_PREVIEW", "승인된 미리보기 또는 변환 결과만 저장할 수 있습니다.")
         write_new(target, result.markdown, ".md")
         report.advance("verify")
-        expected = result.markdown.encode("utf-8")
-        with target.open("rb") as handle:
-            if handle.read(len(expected) + 1) != expected:
-                raise Stop("MISMATCH", "다시 읽은 파일이 생성한 Markdown과 일치하지 않습니다.")
+        if not matches_utf8(target, result.markdown):
+            raise Stop("MISMATCH", "다시 읽은 파일이 생성한 Markdown과 일치하지 않습니다.")
         report.succeed("UTF-8 저장 후 다시 읽어 Markdown 내용이 일치함을 확인했습니다.")
     except (OSError, ValueError, Stop) as exc:
         report.fail(exc)

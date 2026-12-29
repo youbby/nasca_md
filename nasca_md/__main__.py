@@ -8,11 +8,11 @@ import sys
 from pathlib import Path
 
 from .diagnostics import doctor, environment_text, summary
+from .files import check_output
 from .model import Report, Stop
 from .service import (
     TIMEOUT,
     analyze,
-    check_output,
     report_json,
     save_markdown,
     save_report,

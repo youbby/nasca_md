@@ -119,6 +119,19 @@ class HistoryTests(unittest.TestCase):
         self.assertNotIn(docs[0], load_history(self.root, docs).records)
         self.assertEqual(saved.read_bytes(), b"legacy result")
 
+    def test_history_rechecks_intermediate_folders_before_using_output(self):
+        self.file("본사/설계/도면.v2.pptx")
+        saved = self.file("output/본사/설계/도면.v2 (2).md", b"legacy result")
+        docs = scan_folder(self.root)
+        redirected = self.root / "output" / "본사"
+        with patch("nasca_md.files.is_link", side_effect=lambda p: p == redirected):
+            self.assertFalse(load_history(self.root, docs).records)
+        record = load_history(self.root, docs).records[docs[0]]
+        self.assertEqual(record.target, saved)
+        with patch("nasca_md.files.is_link", side_effect=lambda p: p == redirected):
+            self.assertEqual(load_history(self.root, docs).records[docs[0]].state, "missing")
+        self.assertEqual(saved.read_bytes(), b"legacy result")
+
     def test_failed_verification_never_becomes_a_legacy_success(self):
         self.file()
         docs = scan_folder(self.root)

@@ -10,10 +10,10 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
-from .batch import Document, Options, Outcome, convert_selected, scan_folder
+from .batch import Options, Outcome, convert_selected, scan_folder
 from .diagnostics import summary
 from .history import HISTORY_WARNING, History, clear_history, load_history
-from .model import Stop
+from .model import Document, Stop
 from .theme import BLUE, ERROR, SELECTION, TAB, GridTree, icon, status_bar
 
 IDLE = "하위 폴더를 포함해 DOC · DOCX · PPT · PPTX 파일을 찾습니다."
@@ -114,8 +114,7 @@ class FolderPanel(ttk.Frame):
         self.tree.tag_configure("error", foreground=ERROR)
         self.tree.tag_configure("active", background=TAB)
         self.path_font = font.Font(root=self, font=ttk.Style(self).lookup("Treeview", "font"))
-        self.tree.add_scrollbars()
-        self.tree.pack(fill="both", expand=True)
+        self.tree.pack_table()
         self.tree.bind("<Button-1>", self._click)
         self.tree.bind("<space>", self._space)
         self.tree.bind("<Return>", self._details)
@@ -184,24 +183,23 @@ class FolderPanel(ttk.Frame):
 
     def _click(self, event):
         if self.busy or self.tree.identify_region(event.x, event.y) != "cell":
-            return
+            return None
         iid = self.tree.identify_row(event.y)
-        if iid:
-            self.tree.focus_set()
-            self.tree.focus(iid)
-            doc = self.docs[int(iid)]
-            column = self.tree.identify_column(event.x)
-            if column == "#5" and self.on_view and (target := self._target(doc)):
-                self.on_view(target)
-            elif column in ("#4", "#5") and (
-                doc in self.outcomes or doc in self.history.records
-            ):
-                self._details()
-            else:
-                self._space()
-            return "break"
+        if not iid:
+            return None
+        self.tree.focus_set()
+        self.tree.focus(iid)
+        doc = self.docs[int(iid)]
+        column = self.tree.identify_column(event.x)
+        if column == "#5" and self.on_view and (target := self._target(doc)):
+            self.on_view(target)
+        elif column in ("#4", "#5") and (doc in self.outcomes or doc in self.history.records):
+            self._details()
+        else:
+            self._space()
+        return "break"
 
-    def _details(self, event=None):
+    def _details(self, _event=None):
         iid = self.tree.focus()
         if not iid or self.busy:
             return "break"
@@ -222,7 +220,7 @@ class FolderPanel(ttk.Frame):
         messagebox.showinfo(str(doc.path.relative_to(self.folder)), body, parent=self)
         return "break"
 
-    def _space(self, event=None):
+    def _space(self, _event=None):
         iid = self.tree.focus()
         if iid and not self.busy:
             doc = self.docs[int(iid)]

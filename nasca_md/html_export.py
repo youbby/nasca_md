@@ -6,9 +6,9 @@ import re
 from html import escape
 from pathlib import Path
 
+from .files import matches_utf8, write_new
 from .md_view import Block, ListItem, Table, inline, literal
 from .model import Stop
-from .service import write_new
 
 _CSS = """\
 :root { color-scheme: light; }
@@ -218,11 +218,9 @@ def save_html(path: Path, markup: str) -> None:
     if not markup:
         raise Stop("NO_HTML", "저장할 HTML이 없습니다.")
     write_new(path, markup, ".html")
-    expected = markup.encode("utf-8")
     try:
-        with path.open("rb") as stream:
-            if stream.read(len(expected) + 1) == expected:
-                return
+        if matches_utf8(path, markup):
+            return
     except OSError:
         pass
     raise Stop("MISMATCH", "HTML 저장 후 파일을 확인하지 못했습니다. 저장한 파일과 권한을 확인하세요.")
