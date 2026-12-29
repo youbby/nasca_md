@@ -1,0 +1,357 @@
+"""Korean Tk desktop UI. Document handling stays in a separate bounded worker."""
+
+from __future__ import annotations
+
+import queue
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+from .diagnostics import doctor, environment_text, summary
+from .model import IMAGES, OFFICE, Report, Result, Stop
+from .service import ROOT, analyze, save_markdown, save_report
+
+BG, PAPER, INK, MUTED, TEAL = "#eef3f5", "#ffffff", "#162f3c", "#506574", "#006e65"
+FONT = "맑은 고딕"
+
+
+def styles(root: tk.Tk) -> None:
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure(".", font=(FONT, 10), foreground=INK, background=BG)
+    style.configure("TLabel", padding=0)
+    style.configure("Panel.TFrame", background=PAPER)
+    style.configure("Panel.TLabel", background=PAPER)
+    style.configure("Note.TLabel", foreground=MUTED, font=(FONT, 9))
+    style.configure("Title.TLabel", font=(FONT, 18, "bold"))
+    style.configure(
+        "TButton",
+        padding=(13, 7),
+        background=PAPER,
+        bordercolor="#c0cfd5",
+        lightcolor=PAPER,
+        darkcolor=PAPER,
+        focuscolor="#94c5be",
+    )
+    style.map(
+        "TButton",
+        background=[("disabled", "#e5ebed"), ("active", "#e2efee")],
+        foreground=[("disabled", "#798b96")],
+    )
+    style.configure(
+        "Main.TButton",
+        background=TEAL,
+        foreground=PAPER,
+        font=(FONT, 10, "bold"),
+        lightcolor=TEAL,
+        darkcolor=TEAL,
+        bordercolor=TEAL,
+    )
+    style.map(
+        "Main.TButton",
+        background=[("disabled", "#dce5e7"), ("active", "#00554f")],
+        foreground=[("disabled", "#647e83")],
+    )
+    style.configure("TCheckbutton", background=PAPER)
+    style.map("TCheckbutton", background=[("active", PAPER)])
+    style.configure("TNotebook", borderwidth=0, tabmargins=0)
+    style.configure("TNotebook.Tab", padding=(19, 7), background="#e1e9ed")
+    style.map("TNotebook.Tab", background=[("selected", PAPER)], foreground=[("selected", TEAL)])
+    style.configure("TProgressbar", background=TEAL, troughcolor="#d7e3e8", borderwidth=0)
+
+
+class App:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.busy = False
+        self.path: Path | None = None
+        self.result: Result | None = None
+        self.report: Report | None = None
+        self.messages: queue.SimpleQueue[Result] = queue.SimpleQueue()
+        self.approved = tk.BooleanVar(value=False)
+        self.formulas = tk.BooleanVar(value=False)
+        self.language = tk.StringVar(value="ko")
+        self.filename = tk.StringVar(value="DOCX, XLSX, PPTX 또는 PNG, JPG를 선택하세요.")
+        self.status = tk.StringVar()
+        self.info = doctor()
+        langs = self.info["ocr_languages"]
+        if langs and "ko" not in langs:
+            self.language.set(langs[0])
+
+        root.title("문서 변환 점검  ·  Office → Markdown")
+        root.configure(bg=BG)
+        styles(root)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        frame = ttk.Frame(root, padding=(24, 18, 24, 14))
+        frame.pack(fill="both", expand=True)
+        header = ttk.Frame(frame)
+        header.pack(fill="x", pady=(0, 12))
+        ttk.Label(header, text="문서 변환 점검", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="Office COM   /   Windows OCR", style="Note.TLabel").pack(
+            side="left", padx=16, pady=(8, 0)
+        )
+        self.env_btn = ttk.Button(header, text="환경 정보", command=self.environment)
+        self.env_btn.pack(side="right")
+
+        panel = ttk.Frame(frame, style="Panel.TFrame", padding=(16, 13))
+        panel.pack(fill="x")
+        selection = ttk.Frame(panel, style="Panel.TFrame")
+        selection.pack(fill="x")
+        self.choose_btn = ttk.Button(selection, text="파일 선택", command=self.choose)
+        self.choose_btn.pack(side="left")
+        self.sample_btn = ttk.Button(selection, text="예제 선택", command=lambda: self.choose(True))
+        self.sample_btn.pack(side="left", padx=(7, 12))
+        self.clear_btn = ttk.Button(selection, text="지우기", command=lambda: self.select(None))
+        self.clear_btn.pack(side="right", padx=(12, 0))
+        self.file_entry = ttk.Entry(selection, textvariable=self.filename, state="readonly", width=36)
+        self.file_entry.pack(fill="x", expand=True, pady=4, ipady=3)
+
+        options = ttk.Frame(panel, style="Panel.TFrame")
+        options.pack(fill="x", pady=(12, 4))
+        self.confirm = ttk.Checkbutton(
+            options,
+            text="이 파일의 본문 추출과 Markdown 저장이 허용됩니다.",
+            variable=self.approved,
+            command=self.reset_result,
+        )
+        self.confirm.pack(side="left")
+        self.formula_check = ttk.Checkbutton(
+            options, text="수식 포함", variable=self.formulas, command=self.reset_result
+        )
+        self.lang_box = ttk.Combobox(
+            options, textvariable=self.language, values=langs, width=10, state="readonly"
+        )
+        self.lang_box.bind("<<ComboboxSelected>>", lambda _: self.reset_result())
+        self.lang_label = ttk.Label(options, text="OCR 언어", style="Panel.TLabel")
+
+        actions = ttk.Frame(panel, style="Panel.TFrame")
+        actions.pack(fill="x", pady=(10, 0))
+        self.probe_btn = ttk.Button(
+            actions, text="조회 점검", style="Main.TButton", command=lambda: self.start("probe")
+        )
+        self.preview_btn = ttk.Button(actions, text="미리보기", command=lambda: self.start("preview"))
+        self.save_btn = ttk.Button(actions, text="Markdown 저장", command=self.save)
+        self.report_btn = ttk.Button(actions, text="진단 JSON 저장", command=self.export_report)
+        for button in (self.probe_btn, self.preview_btn, self.save_btn):
+            button.pack(side="left", padx=(0, 8))
+        self.report_btn.pack(side="right")
+        self.progress = ttk.Progressbar(frame, mode="indeterminate")
+        self.progress.pack(fill="x", pady=(0, 12), ipady=0)
+        self.tabs = ttk.Notebook(frame)
+        self.tabs.pack(expand=True, fill="both")
+        self.diag = self._tab("점검 결과")
+        self.raw = self._tab("추출 원문")
+        self.md = self._tab("Markdown", code=True)
+        ttk.Label(frame, textvariable=self.status, style="Note.TLabel").pack(anchor="w", pady=(10, 0))
+        self.select(None)
+        root.update_idletasks()
+        width = max(800, frame.winfo_reqwidth() + 12)
+        height = max(560, frame.winfo_reqheight())
+        root.minsize(min(width, root.winfo_screenwidth() - 32), min(height, root.winfo_screenheight() - 90))
+        root.geometry(
+            f"{min(width + 110, root.winfo_screenwidth() - 32)}x{min(height + 100, root.winfo_screenheight() - 90)}"
+        )
+
+    def _tab(self, name: str, code: bool = False) -> tk.Text:
+        container = ttk.Frame(self.tabs, style="Panel.TFrame")
+        self.tabs.add(container, text=name)
+        box = tk.Text(
+            container,
+            font=("Consolas", 11) if code else (FONT, 10),
+            wrap="none" if code else "word",
+            height=10,
+            width=60,
+            padx=18,
+            pady=14,
+            relief="flat",
+            bg=PAPER,
+            fg=INK,
+            exportselection=False,
+            spacing3=4,
+            state="disabled",
+        )
+        y = ttk.Scrollbar(container, orient="vertical", command=box.yview)
+        y.pack(side="right", fill="y")
+        box.configure(yscrollcommand=y.set)
+        if code:
+            x = ttk.Scrollbar(container, orient="horizontal", command=box.xview)
+            x.pack(side="bottom", fill="x")
+            box.configure(xscrollcommand=x.set)
+        box.pack(expand=True, fill="both")
+        return box
+
+    @staticmethod
+    def _set(box: tk.Text, text: str) -> None:
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        box.insert("1.0", text)
+        box.configure(state="disabled")
+
+    def environment(self) -> None:
+        messagebox.showinfo("실행 환경", environment_text(self.info), parent=self.root)
+
+    def choose(self, sample: bool = False) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title="접근이 허용된 문서 또는 이미지 선택",
+            initialdir=str(ROOT / "examples") if sample else None,
+            filetypes=[
+                ("지원 문서와 이미지", "*.docx *.xlsx *.pptx *.png *.jpg *.jpeg"),
+                ("Office 문서", "*.docx *.xlsx *.pptx"),
+                ("이미지", "*.png *.jpg *.jpeg"),
+            ],
+        )
+        if path:
+            self.select(Path(path))
+
+    def select(self, path: Path | None) -> None:
+        self.path = path
+        self.approved.set(False)
+        self.formulas.set(False)
+        self.filename.set(str(path) if path else "DOCX, XLSX, PPTX 또는 PNG, JPG를 선택하세요.")
+        self.file_entry.xview_moveto(1 if path else 0)
+        self.formula_check.pack_forget()
+        self.lang_label.pack_forget()
+        self.lang_box.pack_forget()
+        if path and path.suffix.lower() == ".xlsx":
+            self.formula_check.pack(side="right")
+        if path and path.suffix.lower() in IMAGES:
+            self.lang_box.pack(side="right")
+            self.lang_label.pack(side="right", padx=8)
+        self.reset_result()
+
+    def reset_result(self) -> None:
+        self.result = self.report = None
+        self.tabs.select(0)
+        self._set(self.raw, "")
+        self._set(self.md, "")
+        if self.path:
+            app = OFFICE.get(self.path.suffix.lower(), "Windows OCR")
+            title = f"{app}  ·  파일을 선택했습니다."
+        else:
+            title = "‘예제 선택’에서 한글 샘플로 먼저 확인할 수 있습니다."
+        self._set(
+            self.diag,
+            title + "\n\n"
+            "1. 조회 점검으로 본문을 읽을 수 있는지 확인합니다. 내용은 표시하거나 저장하지 않습니다.\n"
+            "2. 추출과 저장이 승인된 경우에만 위 항목을 체크하고 미리보기를 실행합니다.\n"
+            "3. 결과를 확인한 뒤 승인된 위치에 새 Markdown 파일로 저장합니다.\n\n"
+            "진단 JSON에는 문서명, 경로, 본문이 포함되지 않습니다.",
+        )
+        self.status.set("조회 성공만으로 사내 변환 권한을 판단할 수 없습니다.")
+        self.refresh()
+
+    def refresh(self) -> None:
+        ready = self.path is not None and not self.busy
+        allowed = ready and self.approved.get()
+        for control, enabled in (
+            (self.choose_btn, not self.busy),
+            (self.sample_btn, not self.busy),
+            (self.env_btn, not self.busy),
+            (self.clear_btn, ready),
+            (self.confirm, ready),
+            (self.formula_check, allowed),
+            (self.probe_btn, ready),
+            (self.preview_btn, allowed),
+            (self.save_btn, allowed and self.result and self.result.markdown),
+            (self.report_btn, self.report and not self.busy),
+        ):
+            control.state(["!disabled"] if enabled else ["disabled"])
+        self.lang_box.configure(state="disabled" if self.busy else "readonly")
+        for i in (1, 2):
+            self.tabs.tab(i, state="normal" if self.result and self.result.markdown else "disabled")
+
+    def start(self, mode: str) -> None:
+        if self.busy or not self.path or (mode == "preview" and not self.approved.get()):
+            return
+        self.busy = True
+        self.reset_result()
+        self.progress.start(15)
+        self.status.set("문서를 확인하고 있습니다. Office 권한 안내가 표시되면 내용을 확인하세요.")
+        self._set(self.diag, "처리 중입니다. 완료될 때까지 기다려 주세요.")
+        kwargs = {
+            "path": self.path,
+            "mode": mode,
+            "approved": self.approved.get(),
+            "language": self.language.get(),
+            "formulas": self.formulas.get() and mode == "preview",
+        }
+
+        def work():
+            try:
+                self.messages.put(analyze(**kwargs))
+            except Exception as exc:  # noqa: BLE001 - always notify Tk without exposing input
+                report = Report(mode, stage="start")
+                report.fail(exc)
+                self.messages.put(Result(report))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(90, self.poll)
+
+    def poll(self) -> None:
+        try:
+            self.result = self.messages.get_nowait()
+        except queue.Empty:
+            self.root.after(90, self.poll)
+            return
+        self.progress.stop()
+        self.busy = False
+        self.show_report(self.result.report)
+        if self.result.markdown:
+            self._set(self.raw, self.result.plain)
+            self._set(self.md, self.result.markdown)
+            self.tabs.select(2)
+            if self.report.warnings:
+                self.status.set("아직 저장하지 않았습니다. 저장 전에 점검 결과 탭의 안내를 확인하세요.")
+
+    def show_report(self, report: Report) -> None:
+        self.report = report
+        self.refresh()
+        self._set(self.diag, summary(report))
+        self.tabs.select(0)
+        self.status.set(report.message)
+
+    def save(self) -> None:
+        if not self.path or not self.result or not self.approved.get() or not self.result.markdown:
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="승인된 위치에 새 Markdown 파일 저장",
+            initialfile=self.path.stem + ".md",
+            defaultextension=".md",
+            filetypes=[("Markdown", "*.md")],
+            confirmoverwrite=False,
+        )
+        if path:
+            self.show_report(save_markdown(self.result, Path(path)))
+
+    def export_report(self) -> None:
+        if not self.report:
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="진단 결과 저장",
+            initialfile="diagnostics.json",
+            defaultextension=".json",
+            filetypes=[("JSON", "*.json")],
+            confirmoverwrite=False,
+        )
+        if path:
+            try:
+                save_report(self.report, Path(path))
+                self.status.set("본문을 제외한 진단 결과를 저장했습니다.")
+            except (OSError, Stop, ValueError):
+                messagebox.showerror(
+                    "저장 중단", "다른 이름의 새 .json 파일과 저장 권한을 확인하세요.", parent=self.root
+                )
+
+    def close(self) -> None:
+        if self.busy:
+            self.status.set("Office를 정리한 뒤 종료할 수 있습니다. 최대 대기 시간은 120초입니다.")
+        else:
+            self.root.destroy()
+
+
+def launch() -> None:
+    App(tk.Tk()).root.mainloop()

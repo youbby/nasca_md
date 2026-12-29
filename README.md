@@ -1,0 +1,129 @@
+# NASCA 환경에서 Office 문서의 Markdown 변환 점검
+
+현재 Windows 사용자에게 허용된 문서 한 개를 선택해 **Office에서 읽기 전용으로 열기 → 본문 조회 → Markdown 생성 → 저장 → 다시 읽어 일치 여부 확인**을 단계별로 시험하는 Python PoC입니다. 각 단계의 성공과 실패를 구분해 볼 수 있습니다.
+
+**이 PC에서 직접 만든 한글 예제 4종의 변환과 재확인을 검증했습니다. 실제 NASCA 보호 문서와 사내 반출 정책은 미검증 상태입니다.** 조회와 변환은 해당 작업이 허용된 파일에만 사용하세요. 성공 결과나 화면의 확인란은 권한을 부여하지 않습니다.
+
+## 바로 실행하기
+
+1. [run.cmd](run.cmd)를 더블클릭합니다. 이 폴더에는 가상환경이 준비되어 있습니다. 오프라인 배포본은 압축을 푼 후 처음 실행하면 포함된 패키지를 설치합니다.
+2. **예제 선택**에서 [sample.docx](examples/sample.docx)를 선택하고 **조회 점검**을 누릅니다. 이 과정에서도 본문을 메모리에서 읽습니다. 화면과 진단 결과에는 본문 대신 글자 수와 구조가 표시됩니다.
+3. 예제처럼 추출과 저장이 승인된 파일은 확인란을 체크한 뒤 **미리보기**를 누릅니다. **추출 원문**에서 텍스트를, **Markdown**에서 변환된 소스를 볼 수 있습니다. 원래 Office 화면을 재현하지는 않습니다.
+4. **Markdown 저장**에서 승인된 폴더와 새 `.md` 파일명을 지정합니다. 기존 파일은 덮어쓰지 않습니다. 저장 후 같은 사용자로 다시 읽어 UTF-8 바이트가 일치하는지 확인합니다.
+5. 필요하면 **진단 JSON 저장**을 사용합니다. 확인란을 해제하거나 **지우기**를 누르면 직전 미리보기가 화면에서 사라집니다.
+
+## 저장한 Markdown을 후속 Python 프로그램에서 읽기
+
+변환기는 저장 직후 같은 프로세스에서 생성한 내용과 디스크에서 다시 읽은 바이트를 비교합니다. 실제 후속 프로그램에서 사용할 수 있는지 확인하려면 **해당 프로그램을 실행하는 Python 환경과 계정**에서 [read_md.py](read_md.py)를 실행하세요. Python 표준 라이브러리만 사용합니다.
+
+```powershell
+python .\read_md.py .\examples\word.md
+```
+
+성공하면 `{"ok": true, "python": "3.14.6", "code": "OK", "characters": 155, "lines": 15}`처럼 결과가 나옵니다. 본문과 경로는 출력하지 않습니다. 종료 코드는 성공 시 0, 읽기 실패 시 1입니다. 글자 수에는 제목 기호, 표 구분선, 줄바꿈 등 Markdown 문법도 포함됩니다.
+
+실제 처리 코드에서는 `read_md.py`를 같은 폴더에 두고 아래처럼 호출합니다. 반환값은 Python 문자열입니다.
+
+```python
+from read_md import read_markdown
+
+markdown = read_markdown("examples/word.md")
+```
+
+`ACCESS_DENIED`는 읽기 거부, `INVALID_UTF8`은 UTF-8 디코딩 실패, `EMPTY`는 공백뿐인 파일, `NUL_IN_TEXT`는 널 문자가 있는 경우입니다. 오류가 나면 다른 경로로 내용을 가져오지 않습니다. 성공은 해당 Python이 그 시점에 텍스트를 읽었다는 의미입니다. DRM 적용 여부와 내용의 완전성은 이 독립 검사만으로 판정할 수 없습니다.
+
+## 사내 검증 순서
+
+먼저 예제 파일로 Office 연결과 설치 상태를 확인하세요. 다음으로 보안 담당 부서가 승인한 **동일 내용의 NASCA 시험본**에 대해 같은 방식으로 조회합니다. 기존 업무 문서를 시험용으로 임의 복제할 필요가 없습니다.
+
+| 시험 파일 | 이 PC의 조회 결과 | 변환 예시 |
+| --- | --- | --- |
+| [sample.docx](examples/sample.docx) | 본문 93자, 제목 2개, 문단 4개, 표 1개 | [word.md](examples/word.md) |
+| [sample.xlsx](examples/sample.xlsx) | 기본 옵션 38자, 표시 시트 2개, 표 2개, 표시 셀 13개 | [excel.md](examples/excel.md) |
+| [sample.pptx](examples/sample.pptx) | 본문 46자, 표시 슬라이드 2개, 표 1개, 그룹 도형 포함 | [powerpoint.md](examples/powerpoint.md) |
+| [sample.png](examples/sample.png) | 한국어 OCR 2줄, 20자 | [ocr.md](examples/ocr.md) |
+
+- 두 파일의 진단 결과에서 `completed`와 `counts`를 비교하세요. 동일한 수치만으로 문구까지 같다고 판단할 수 없습니다. 승인을 받은 경우 미리보기로 원문과 대조하세요.
+- 일반 예제도 실패하면 Office 설치, 로그인, 사용 중인 창, 파일 상태부터 확인하세요. 보호 문서에서만 중단되면 실패 단계와 오류 번호를 보안 담당자에게 전달해 COM 사용 및 저장 위치 허용 여부, 공식 API나 프로그램 등록 가능성을 확인하세요.
+- `write`가 완료되고 `verify`까지 성공하면 이 실행 환경에서 쓴 내용을 즉시 다시 읽을 수 있었다는 뜻입니다. 다른 계정의 접근 가능 여부, 저장 매체에서의 암호화 상태, 외부 반출 허용 여부는 판정하지 않습니다.
+
+## 진단 결과 읽기
+
+`ok`는 요청한 작업의 성공 여부입니다. `probe`의 성공에는 파일 저장이 포함되지 않습니다. `completed`는 완료된 단계이고, 실패한 경우 `stage`와 `code`가 중단 지점을 알려 줍니다. 오류 문장에 문서 내용이 포함될 수 있어 COM 원문 대신 숫자 코드와 정해진 안내문을 남깁니다.
+
+| 중단 위치 또는 코드 | 확인할 내용 |
+| --- | --- |
+| `validate` | 지원 확장자, 입력 파일 존재 여부, 새 출력 이름, 승인 확인 |
+| `start` / `connect` / `BUSY` | 가상환경, 데스크톱 Office의 COM 등록, 로그인, 해당 앱의 다른 창 |
+| `open` / `check` | 읽기 전용 열기, 보호된 보기, Office 권한 제한, 사내 문서 접근 정책 |
+| `read` / `NO_TEXT` | 텍스트 객체 접근 가능 여부, 이미지로만 이루어진 문서 또는 빈 문서인지 확인 |
+| `ACCESS_DENIED` | 해당 단계에서 접근이 거부됨. 오류 번호만으로 NASCA가 원인인지 확정할 수 없음 |
+| `TIMEOUT` | 기본 120초 대기 초과. 작업용 Python 프로세스만 종료하며 남은 Office 창이나 인증 안내는 직접 확인 |
+| `write` / `EXISTS` | 저장 권한, 기존 파일과 이름 충돌, 디스크 상태, 저장 정책 |
+| `verify` / `MISMATCH` | 쓰기는 완료됐으나 다시 읽지 못했거나 내용이 다름. 생성된 파일은 보존됨 |
+| `LIMIT` / `NESTED_TABLE` / `REVISIONS` | 크기 제한, Word 중첩 표, 미확정 변경 내용으로 중단. 부분 결과를 저장하지 않음 |
+
+### 권한 정보의 한계
+
+[Office Permission.Enabled](https://learn.microsoft.com/en-us/office/vba/api/office.permission.enabled)는 Office 자체 권한 제한을 나타냅니다. 이 값이 참이면 처리를 중단합니다. 이 PC에서는 직접 생성한 예제 3종에서도 Office의 `Permission` 객체 조회가 `0x80004005`로 실패했습니다. 이 경우에 한해 `office_irm=unavailable`과 경고를 표시하고, 이미 허용된 사용 범위에서 Office의 본문 객체 조회를 시험합니다. 명시적 접근 거부, 보호된 보기, 읽기 전용 미확인 시에는 중단합니다. `not_enabled`도 NASCA 승인을 의미하지 않습니다.
+
+- NASCA 암호 분석, 보호 해제, 원본 바이너리 파싱, 화면 캡처, 클립보드 자동화, 우회 재시도를 하지 않습니다. Office 실패 시 다른 방식으로 자동 전환하지 않습니다.
+- 진단 JSON에는 입력·출력 경로, 문서명, 시트명, 본문, 수식 문자열을 담지 않습니다. 형식, 엔진, 버전, 글자 수, 구조 통계, 처리 단계, 경고와 오류 번호는 포함됩니다. 공유 전 사내 기준을 확인하세요.
+- 변환 코드는 별도 서버로 내용을 보내지 않습니다. Office와 보안 에이전트의 자체 통신, 임시 파일, 최근 기록 및 명령줄 기록은 이 도구의 통제 범위 밖입니다. 경로 노출이 우려되면 GUI를 사용하세요.
+- [매크로 보안 설정](https://learn.microsoft.com/en-us/office/vba/api/office.msoautomationsecurity)을 문서를 여는 동안 `ForceDisable`로 지정하고 기존 값으로 돌립니다. Excel의 외부 통합 문서 링크는 업데이트하지 않습니다. 이 처리는 악성 파일 격리 기능이 아닙니다. [Excel 4.0 매크로 예외](https://learn.microsoft.com/en-us/office/vba/api/excel.application.automationsecurity)도 있으므로 출처가 확인된 시험 문서를 사용하세요.
+
+## 지원 범위
+
+| 형식 | 읽는 정보와 제한 |
+| --- | --- |
+| [Word DOCX](https://learn.microsoft.com/en-us/office/vba/api/word.documents.open) | 기본 제목 스타일, 개요 제목, 본문, 목록, 본문 순서의 표. [숨김 텍스트](https://learn.microsoft.com/en-us/office/vba/api/word.textretrievalmode.includehiddentext), 필드 코드, 머리글·바닥글, 주석, 삽입 그림과 별도 도형은 제외 |
+| [Excel XLSX](https://learn.microsoft.com/en-us/office/vba/api/excel.workbooks.open) | 보이는 시트와 [표시 셀](https://learn.microsoft.com/en-us/office/vba/api/excel.xlcelltype)의 [서식 적용 문자열](https://learn.microsoft.com/en-us/office/vba/api/excel.range.text). 시트당 하나의 표로 구성. 열이 좁으면 `###`가 표시될 수 있음. 수식은 명시적으로 선택할 때만 표시하며 보호 시트와 빈 표시값은 제외 |
+| [PowerPoint PPTX](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.presentations.open) | 슬라이드 번호와 제목, 텍스트, 목록, 그룹 도형, 표. 위에서 아래로, 같은 높이는 왼쪽부터 읽음. [숨긴 슬라이드](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.slideshowtransition.hidden), 발표자 노트, 그림·차트 내부 내용은 제외 |
+| PNG / JPG / JPEG | 별도로 선택한 허용 이미지 한 장만 [Windows OCR](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine)로 로컬 인식. 기본 언어 `ko`. 숫자와 띄어쓰기 수동 검토 필요. 표·다단 레이아웃은 복원하지 않음 |
+
+Markdown 표는 첫 줄을 헤더로 사용합니다. 복잡한 병합 셀, 서식과 도형 배치는 원본과 다를 수 있습니다. PDF 전용 인터페이스, 구형 Office 형식, 매크로 형식, NASCA 공식 API 연동은 이번 PoC에 포함하지 않았습니다.
+
+PoC는 본문 200만 자, 표 합계 25,000칸, 표 너비 256열, Word 문단 12,000개, 이미지 2,500만 화소를 상한으로 둡니다. Excel은 서식만 있는 셀도 사용 범위에 포함될 수 있습니다. 제한을 넘으면 잘린 결과를 저장하지 않고 중단합니다.
+
+## PowerShell에서 실행
+
+```powershell
+Set-Location -LiteralPath 'C:\project\1_company\nasca_md_poc'
+$python = '.\.venv\Scripts\python.exe'
+
+& $python -m nasca_md doctor
+& $python -m nasca_md probe '.\examples\sample.docx' --json
+& $python -m nasca_md probe '.\examples\sample.pptx' --report '.\slides-check.json'
+& $python -m nasca_md convert '.\examples\sample.docx' --approved -o '.\word-test.md'
+& $python -m nasca_md convert '.\examples\sample.xlsx' --approved --formulas -o '.\sheet-test.md'
+& $python -m nasca_md convert '.\examples\sample.png' --approved --lang ko -o '.\ocr-test.md'
+```
+
+`doctor`는 설치 정보만 확인하며 문서를 열지 않습니다. `probe`와 `convert`는 한 번에 한 파일만 받습니다. `--timeout 240`으로 대기 시간을 초 단위로 지정할 수 있습니다. `--report`는 새 JSON 파일을 만듭니다. 종료 코드는 `0` 성공, `1` 작업 실패, `2` 인자 오류, `3` 별도 진단 파일 저장 실패입니다.
+
+## 다른 PC에 설치
+
+오프라인 배포본은 **Windows x64, CPython 3.14 x64, Tk**용입니다. 데스크톱 Word·Excel·PowerPoint 중 시험할 앱과 기존 사내 인증 환경은 별도로 필요합니다. OCR은 해당 언어의 Windows OCR 구성 요소를 사용합니다.
+
+- 배포 ZIP을 쓰기 가능한 폴더에 풀고 `run.cmd`를 실행하세요. 최초 설치만 따로 하려면 `setup_offline.cmd`를 실행합니다. `wheelhouse` 안의 패키지를 `--no-index`와 `--require-hashes`로 검증해 설치합니다. 기존 개발 PC의 `.venv`는 복사하지 않습니다.
+- 다른 Python 버전이나 사내 패키지 저장소를 쓴다면 호환되는 Windows용 패키지를 준비한 뒤 아래처럼 설치합니다. OCR을 쓰지 않으면 마지막 줄을 생략해도 Office 변환은 동작합니다.
+
+```powershell
+python -m venv .venv
+& .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+& .\.venv\Scripts\python.exe -m pip install -r requirements-ocr.txt
+```
+
+## 개발 및 회귀 테스트
+
+```powershell
+& .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+
+$env:NASCA_MD_LIVE = '1'
+& .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+Remove-Item Env:\NASCA_MD_LIVE
+```
+
+기본 테스트는 모의 Office 객체와 임시 파일을 사용하며 별도 Python 프로세스의 Markdown 읽기도 검사합니다. `NASCA_MD_LIVE=1`은 추가로 예제만 실제 Office와 한국어 OCR으로 읽고 저장 결과와 원본 보존, GUI의 미리보기·저장·초기화를 확인합니다. Office 언어, 지역 설정, OCR 버전에 따라 예제 출력이 다를 수 있습니다.
+
+소스는 `nasca_md/office.py`에서 Office 수명과 열기 옵션을, `readers.py`에서 형식별 객체 조회를, `markdown.py`에서 변환을, `service.py`에서 작업 격리와 저장 검증을 처리합니다. `tools/make_samples.py`는 누락된 예제 원본을 만드는 개발 도구입니다. 예제를 다시 생성하는 경우에만 `requirements-dev.txt`와 맑은 고딕 글꼴이 필요합니다.

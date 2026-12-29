@@ -1,0 +1,203 @@
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from nasca_md.__main__ import main
+from nasca_md.markdown import MAX_COLUMNS, Builder, clean, escape
+from nasca_md.model import Report, Result, Stop
+from nasca_md.service import analyze, report_json, save_markdown, save_report, write_new
+from nasca_md.worker import process
+
+
+class MarkdownTests(unittest.TestCase):
+    def test_literal_content(self):
+        self.assertEqual(clean("가\v나\r\x07"), "가\n나")
+        self.assertEqual(escape("A|B\nx"), r"A\|B<br>x")
+        self.assertEqual(escape("# 제목"), r"\# 제목")
+        self.assertEqual(escape("1. 테스트"), r"1\. 테스트")
+        self.assertEqual(escape("=SUM(A1:A3)"), "=SUM(A1:A3)")
+        self.assertEqual(escape("-17.5"), "-17.5")
+        self.assertNotIn("<img", escape("<img src=x onerror=x>"))
+        self.assertEqual(escape("![image](https://invalid.test/a)"), r"!\[image\](https://invalid.test/a)")
+
+    def test_tables_and_lists(self):
+        out = Builder(Report("preview"), True)
+        out.text("시트", level=1, content=False)
+        out.table([["키", "값"], [0, False], ["한글 | text\n두 번째 줄"]])
+        out.text("one", marker="- ")
+        out.text("two", marker="- ")
+        md, plain = out.render()
+        self.assertIn("| --- | --- |", md)
+        self.assertIn("| 0 | False |", md)
+        self.assertIn("| 한글 \\| text<br>두 번째 줄 |  |", md)
+        self.assertIn("\n- one\n- two\n", md)
+        self.assertIn("한글 | text\n두 번째 줄", plain)
+        self.assertEqual(out.report.counts["cells"], 6)
+
+    def test_probe_retains_no_blocks(self):
+        out = Builder(Report("probe"), False)
+        out.text("민감한 테스트")
+        out.table([["secret", "value"]])
+        self.assertEqual(out._blocks, [])
+        self.assertNotIn("secret", report_json(out.report))
+        self.assertNotIn("민감한", report_json(out.report))
+        self.assertGreater(out.report.counts["characters"], 0)
+
+    def test_limits(self):
+        out = Builder(Report("preview"), True)
+        with self.assertRaises(Stop) as raised:
+            out.table([[""] * (MAX_COLUMNS + 1)])
+        self.assertEqual(raised.exception.code, "LIMIT")
+
+    def test_labels_are_not_content(self):
+        out = Builder(Report("preview"), True)
+        out.text("총괄", level=1, content=False)
+        out.text("", level=1, label="슬라이드 1")
+        out.table([[None, "  "]])
+        self.assertEqual(out.report.counts.get("characters", 0), 0)
+
+
+class OperationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "고객사_123.docx"
+        self.source.touch()
+
+    def test_invalid_input_and_approval(self):
+        with patch("nasca_md.office.read_office") as reader:
+            for name, mode, approved, code in [
+                ("a.docm", "probe", False, "UNSUPPORTED"),
+                ("a.pdf", "probe", False, "UNSUPPORTED"),
+                ("missing.docx", "probe", False, "INPUT"),
+                (self.source.name, "convert", False, "APPROVAL_REQUIRED"),
+                (self.source.name, "preview", False, "APPROVAL_REQUIRED"),
+            ]:
+                with self.subTest(code=code):
+                    result = process(self.root / name, mode, approved, False, "ko")
+                    self.assertEqual(result.report.code, code)
+                    self.assertFalse(result.markdown)
+            reader.assert_not_called()
+
+    def test_failed_office_does_not_try_ocr_or_leak_content(self):
+        def fail(_path, out, _formulas):
+            out.text("민감한 본문")
+            raise PermissionError("민감한 상세 오류와 고객사_123.docx")
+
+        with patch("nasca_md.office.read_office", side_effect=fail), patch("nasca_md.ocr.read_image") as ocr:
+            result = process(self.source, "convert", True, False, "ko")
+        self.assertEqual(result.report.code, "ACCESS_DENIED")
+        self.assertEqual((result.markdown, result.plain), ("", ""))
+        self.assertNotIn("민감한", report_json(result.report))
+        self.assertNotIn(self.source.stem, report_json(result.report))
+        ocr.assert_not_called()
+        target = self.root / "error.md"
+        self.assertFalse(save_markdown(result, target).ok)
+        self.assertFalse(target.exists())
+
+    def test_no_text(self):
+        with patch("nasca_md.ocr.read_image"):
+            image = self.source.with_suffix(".png")
+            image.touch()
+            result = process(image, "preview", True, False, "ko")
+        self.assertEqual(result.report.code, "NO_TEXT")
+        self.assertFalse(result.markdown)
+
+    def test_timeout_sanitized(self):
+        with patch("nasca_md.service.subprocess.run", side_effect=subprocess.TimeoutExpired("private", 2)):
+            result = analyze(self.source, timeout=2)
+        self.assertEqual(result.report.code, "TIMEOUT")
+        self.assertNotIn("private", report_json(result.report))
+
+    def test_failed_cli_has_safe_report(self):
+        path = self.root / "report.json"
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            code = main(
+                [
+                    "convert",
+                    str(self.source),
+                    "-o",
+                    str(self.root / "doc.md"),
+                    "--report",
+                    str(path),
+                    "--json",
+                ]
+            )
+        self.assertEqual(code, 1)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["code"], "APPROVAL_REQUIRED")
+        self.assertEqual(report, json.loads(path.read_text(encoding="utf-8")))
+        self.assertNotIn(self.source.stem, stdout.getvalue())
+        self.assertNotIn(str(self.root), stdout.getvalue())
+
+    def test_save_only_new_files(self):
+        path = self.root / "한글 결과.md"
+        report = Report("preview", stage="render")
+        report.succeed("OK")
+        result = Result(report, "# 제목\n", "제목")
+        saved = save_markdown(result, path)
+        self.assertTrue(saved.ok)
+        self.assertIn("write", saved.completed)
+        self.assertIn("verify", saved.completed)
+        self.assertNotIn("write", report.completed)
+        self.assertEqual(path.read_bytes(), "# 제목\n".encode())
+        self.assertEqual(save_markdown(result, path).code, "EXISTS")
+        self.assertEqual(save_markdown(result, self.source).code, "OUTPUT_TYPE")
+        self.assertEqual(self.source.read_bytes(), b"")
+        self.assertEqual(path.read_text(encoding="utf-8"), "# 제목\n")
+        diag = self.root / "diag.json"
+        save_report(saved, diag)
+        self.assertNotIn("제목", diag.read_text(encoding="utf-8"))
+        with self.assertRaises(FileExistsError):
+            save_report(saved, diag)
+
+    def test_failed_write_removes_own_partial_result(self):
+        path = self.root / "new.md"
+        with patch("nasca_md.service.os.fsync", side_effect=OSError("private")), self.assertRaises(OSError):
+            write_new(path, "body", ".md")
+        self.assertFalse(path.exists())
+
+    def test_verification_failure_keeps_saved_file(self):
+        report = Report("preview", stage="render")
+        report.succeed("OK")
+        path = self.root / "new.md"
+        with patch("nasca_md.service.write_new", side_effect=lambda p, *_: p.write_bytes(b"changed")):
+            saved = save_markdown(Result(report, "expected"), path)
+        self.assertEqual(saved.code, "MISMATCH")
+        self.assertEqual(saved.stage, "verify")
+        self.assertIn("write", saved.completed)
+        self.assertNotIn("verify", saved.completed)
+        self.assertEqual(path.read_bytes(), b"changed")
+
+    def test_readback_denied_is_different_from_write_denied(self):
+        report = Report("preview", stage="render")
+        report.succeed("OK")
+        path = self.root / "new.md"
+        with patch("nasca_md.service.write_new"), patch.object(Path, "open", side_effect=PermissionError):
+            saved = save_markdown(Result(report, "expected"), path)
+        self.assertEqual(saved.stage, "verify")
+        self.assertEqual(saved.code, "ACCESS_DENIED")
+        self.assertTrue(saved.warnings)
+
+    def test_probe_cannot_be_saved_as_markdown(self):
+        report = Report("probe", stage="read")
+        report.succeed("OK")
+        path = self.root / "probe.md"
+        self.assertEqual(save_markdown(Result(report), path).code, "NO_PREVIEW")
+        self.assertFalse(path.exists())
+
+    def test_refuses_existing_output_before_open(self):
+        path = self.root / "existing.md"
+        path.write_text("preserve", encoding="utf-8")
+        with patch("nasca_md.__main__.analyze") as reader, redirect_stdout(io.StringIO()):
+            code = main(["convert", str(self.source), "-o", str(path), "--approved"])
+        self.assertEqual(code, 1)
+        reader.assert_not_called()
+        self.assertEqual(path.read_bytes(), b"preserve")

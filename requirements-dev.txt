@@ -1,0 +1,6 @@
+# Only needed to regenerate synthetic fixtures or run the linter.
+python-docx>=1.2,<2
+openpyxl>=3.1.5,<4
+python-pptx>=1.0.2,<2
+Pillow>=12,<14
+ruff>=0.14,<1
