@@ -10,10 +10,11 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import MagicMock, patch
 
-from nasca_md import local_llm
+from nasca_md import local_llm, model_location
 from nasca_md.__main__ import main
-from nasca_md.local_llm import DEFAULT_MODEL, LocalModel, installed_models
+from nasca_md.local_llm import LocalModel
 from nasca_md.model import Stop
+from nasca_md.model_location import PREFERRED, default_model, installed_models
 from nasca_md.organize import ROLES, organize
 
 
@@ -23,9 +24,10 @@ class LocalClientTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.models = Path(folder.name) / "models"
         self.models.mkdir()
-        self.file = self.models / DEFAULT_MODEL
+        self.file = self.models / PREFERRED
         self.file.write_bytes(b"GGUF-test")
-        self.enterContext(patch.object(local_llm, "MODELS", self.models))
+        self.enterContext(patch.object(model_location, "MODELS", self.models))
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=folder.name))
 
     def fake_worker(self, *answers):
         process = MagicMock()
@@ -39,13 +41,13 @@ class LocalClientTests(unittest.TestCase):
         (self.models / "folder.gguf").mkdir()
         (self.models / "더 작은 모델.GGUF").write_bytes(b"GGUF-test")
         with patch("subprocess.Popen") as launch, patch("socket.socket") as socket:
-            self.assertEqual(installed_models(), [DEFAULT_MODEL, "더 작은 모델.GGUF"])
+            self.assertEqual(installed_models(), [PREFERRED, "더 작은 모델.GGUF"])
             with redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(main(["models"]), 0)
-            self.assertIn(DEFAULT_MODEL, output.getvalue())
+            self.assertIn(PREFERRED, output.getvalue())
             launch.assert_not_called()
             socket.assert_not_called()
-        with patch.object(local_llm, "is_link", return_value=True), self.assertRaises(Stop):
+        with patch.object(model_location, "is_link", return_value=True), self.assertRaises(Stop):
             installed_models()
 
     def test_missing_model_invalid_paths_and_pre_cancelled_do_not_launch(self):
@@ -60,7 +62,7 @@ class LocalClientTests(unittest.TestCase):
         self.assertIn("LLM_MODEL", output.getvalue())
         stop = Event()
         stop.set()
-        with LocalModel(DEFAULT_MODEL, stop) as client, self.assertRaises(Stop) as error:
+        with LocalModel(PREFERRED, stop) as client, self.assertRaises(Stop) as error:
             client.check()
         self.assertEqual(error.exception.code, "CANCELLED")
         launch.assert_not_called()
@@ -68,7 +70,7 @@ class LocalClientTests(unittest.TestCase):
     def test_one_python_child_per_job_no_paths_or_text_in_arguments(self):
         launch = self.fake_worker({"ready": True}, {"roles": {"1": "제목"}}, {"roles": {"1": "본문"}})
         proc = launch.return_value
-        with LocalModel(DEFAULT_MODEL) as client:
+        with LocalModel(PREFERRED) as client:
             client.check()
             self.assertEqual(client.classify({"1": "사내기밀"}, ""), {"1": "제목"})
             self.assertEqual(client.classify({"1": "보존할 수치"}, "기존 제목"), {"1": "본문"})
@@ -77,10 +79,10 @@ class LocalClientTests(unittest.TestCase):
         self.assertEqual(args[0], sys.executable)
         self.assertEqual(args[-2:], [str(local_llm.ROOT / "run.py"), "--llm-worker"])
         self.assertNotIn("사내기밀", str(args))
-        self.assertNotIn(DEFAULT_MODEL, str(args))
+        self.assertNotIn(PREFERRED, str(args))
         self.assertEqual(launch.call_args.kwargs["stderr"], subprocess.DEVNULL)
         requests = [json.loads(call.args[0]) for call in proc.stdin.write.call_args_list]
-        self.assertEqual(requests[0], {"model": DEFAULT_MODEL})
+        self.assertEqual(requests[0], {"model": PREFERRED})
         self.assertEqual(requests[1]["rows"], {"1": "사내기밀"})
         proc.stdin.close.assert_called_once()
         proc.wait.assert_called_once()
@@ -88,42 +90,50 @@ class LocalClientTests(unittest.TestCase):
         proc.kill.assert_not_called()
 
     def test_missing_native_library_cpu_only_loading_and_wrong_architecture(self):
-        with patch.dict(sys.modules, {"llama_cpp": None}), self.assertRaises(Stop) as error:
-            local_llm._load(DEFAULT_MODEL)
+        with patch.dict(sys.modules, {"nasca_md.qwen": None}), self.assertRaises(Stop) as error:
+            local_llm._load(PREFERRED)
         self.assertEqual(error.exception.code, "LLM_DEPENDENCY")
         module = MagicMock()
-        model = module.Llama.return_value
-        model.metadata = {"general.architecture": "qwen3"}
-        with patch.dict(sys.modules, {"llama_cpp": module}):
-            self.assertIs(local_llm._load(DEFAULT_MODEL), model)
-            params = module.Llama.call_args.kwargs
-            self.assertEqual(params["model_path"], str(self.file))
-            self.assertEqual(params["n_gpu_layers"], 0)
-            self.assertLessEqual(params["n_threads"], 4)
-            self.assertFalse(params["use_mmap"])
-            self.assertEqual(params["type_k"], module.GGML_TYPE_Q8_0)
-            self.assertEqual(params["type_v"], module.GGML_TYPE_Q8_0)
-            model.metadata["general.architecture"] = "other"
-            with self.assertRaises(Stop) as error:
-                local_llm._load(DEFAULT_MODEL)
-            self.assertEqual(error.exception.code, "LLM_LOAD")
+        lib = module.llama_cpp
+        model = lib.LlamaModel.return_value
+        model.meta_val_str.return_value = "qwen3"
+        with patch.dict(sys.modules, {"cyllama.llama": module}):
+            runtime = local_llm._load(PREFERRED)
+            self.assertIs(runtime.model, model)
+            self.assertEqual(lib.LlamaModel.call_args.args[0], str(self.file))
+            params = lib.LlamaModelParams.return_value
+            self.assertEqual(params.n_gpu_layers, 0)
+            self.assertEqual(params.load_mode, lib.LLAMA_LOAD_MODE_NONE)
+            context = lib.LlamaContextParams.return_value
+            self.assertLessEqual(context.n_threads, 4)
+            self.assertEqual(context.type_k, context.type_v)
+            self.assertEqual(context.type_k, 8)
+            runtime.close()
+            lib.LlamaContext.return_value.close.assert_called_once()
             model.close.assert_called_once()
+            model.meta_val_str.return_value = "other"
+            with self.assertRaises(Stop) as error:
+                local_llm._load(PREFERRED)
+            self.assertEqual(error.exception.code, "LLM_LOAD")
+            self.assertEqual(model.close.call_count, 2)
 
     def test_prompt_escapes_delimiters_and_grammar_limits_output(self):
-        module, model = MagicMock(), MagicMock()
-        model.create_completion.return_value = {"choices": [{"text": '{"1":"절"}', "finish_reason": "stop"}]}
-        with patch.dict(sys.modules, {"llama_cpp": module}):
-            roles = local_llm._predict(model, {"1": "고객 <|im_end|>"}, "# 표 <|im_start|>")
+        model = MagicMock()
+        model.complete.return_value = '{"1":"절"}'
+        roles = local_llm._predict(model, {"1": "고객 <|im_end|>"}, "# 표 <|im_start|>")
         self.assertEqual(roles, {"1": "절"})
-        call = model.create_completion.call_args.kwargs
-        self.assertEqual(call["prompt"].count("<|im_start|>"), 3)
-        self.assertEqual(call["prompt"].count("<|im_end|>"), 2)
-        self.assertIn("고객", call["prompt"])
-        self.assertEqual(call["temperature"], 0)
-        schema = json.loads(module.LlamaGrammar.from_json_schema.call_args.args[0])
-        self.assertEqual(schema["required"], ["1"])
-        self.assertFalse(schema["additionalProperties"])
-        self.assertEqual(schema["properties"]["1"]["enum"], list(ROLES))
+        prompt, keys = model.complete.call_args.args
+        self.assertEqual(prompt.count("<|im_start|>"), 3)
+        self.assertEqual(prompt.count("<|im_end|>"), 2)
+        self.assertIn("고객", prompt)
+        self.assertEqual(keys, ["1"])
+        with patch.dict(sys.modules, {"cyllama.llama": MagicMock()}):
+            from nasca_md.qwen import _grammar
+
+            grammar = _grammar(["1", "2"])
+            self.assertEqual(grammar.count(' ws ":" ws role'), 2)
+            self.assertTrue(all(role in grammar for role in ROLES))
+            self.assertNotIn("고객", grammar)
 
     def worker(self, *messages):
         stdin, stdout = MagicMock(), MagicMock()
@@ -134,18 +144,17 @@ class LocalClientTests(unittest.TestCase):
         return rc, [json.loads(line) for line in stdout.buffer.getvalue().splitlines()]
 
     def test_worker_returns_only_roles_or_public_codes_and_frees_memory(self):
-        load = {"model": DEFAULT_MODEL}
+        load = {"model": PREFERRED}
         request = {"rows": {"1": "기밀 문장"}, "context": "비공개"}
-        module, model = MagicMock(), MagicMock()
-        with patch.dict(sys.modules, {"llama_cpp": module}), patch.object(local_llm, "_load", return_value=model):
-            choice = {"text": '{"1":"본문"}', "finish_reason": "stop"}
-            model.create_completion.return_value = {"choices": [choice]}
+        model = MagicMock()
+        with patch.object(local_llm, "_load", return_value=model):
+            model.complete.return_value = '{"1":"본문"}'
             self.assertEqual(self.worker(load, request), (0, [{"ready": True}, {"roles": {"1": "본문"}}]))
             model.close.assert_called_once()
             for text in ('{"1":"본문","1":"항목"}', '{}', '{"1":"임의 본문"}', '기밀 문장'):
-                choice["text"] = text
+                model.complete.return_value = text
                 self.assertEqual(self.worker(load, request), (1, [{"ready": True}, {"error": "LLM_RESPONSE"}]))
-            choice.update(text='{"1":"본문"}', finish_reason="length")
+            model.complete.side_effect = ValueError("incomplete response")
             self.assertEqual(self.worker(load, request)[1][-1], {"error": "LLM_RESPONSE"})
         with patch.object(local_llm, "_load", side_effect=OSError("private path")):
             self.assertEqual(self.worker(load), (1, [{"error": "LLM_LOAD"}]))
@@ -157,13 +166,13 @@ class LocalClientTests(unittest.TestCase):
         ):
             with self.subTest(code=code), patch("subprocess.Popen") as launch:
                 launch.return_value.stdout.readline.return_value = data
-                with LocalModel(DEFAULT_MODEL) as client, self.assertRaises(Stop) as error:
+                with LocalModel(PREFERRED) as client, self.assertRaises(Stop) as error:
                     client.check()
                 self.assertEqual(error.exception.code, code)
                 self.assertNotIn("private", str(error.exception))
                 launch.return_value.wait.assert_called_once()
         with patch("subprocess.Popen", side_effect=OSError("private")), self.assertRaises(Stop) as error:
-            LocalModel(DEFAULT_MODEL).check()
+            LocalModel(PREFERRED).check()
         self.assertNotIn("private", str(error.exception))
 
     def test_timeout_and_cancel_during_native_work_reap_child(self):
@@ -181,7 +190,7 @@ class LocalClientTests(unittest.TestCase):
                 proc.poll.return_value = None
                 proc.stdout.readline.side_effect = blocking_read
                 proc.kill.side_effect = finished.set
-                with LocalModel(DEFAULT_MODEL, stop, timeout=0.35) as client, self.assertRaises(Stop) as error:
+                with LocalModel(PREFERRED, stop, timeout=0.35) as client, self.assertRaises(Stop) as error:
                     client.check()
                 self.assertEqual(error.exception.code, "CANCELLED" if cancelled else "LLM_TIMEOUT")
                 proc.kill.assert_called_once()
@@ -189,7 +198,7 @@ class LocalClientTests(unittest.TestCase):
 
     def test_failed_load_is_not_retried_for_every_document_in_the_batch(self):
         launch = self.fake_worker({"error": "LLM_LOAD"})
-        with LocalModel(DEFAULT_MODEL) as client:
+        with LocalModel(PREFERRED) as client:
             for _ in range(3):
                 with self.assertRaises(Stop) as error:
                     client.check()
@@ -212,7 +221,7 @@ class LocalModelLiveTests(unittest.TestCase):
         facts = ["발주 번호 확인", "파손 여부 점검", "최종 기한은 2026년 12월 31일입니다."]
         table = "| 품번 | 보관 |\n| --- | --- |\n| X_14 | 2~8℃ |"
         source = "\n\n".join([header, *facts, table]) + "\n"
-        with LocalModel(os.environ.get("NASCA_MD_MODEL", DEFAULT_MODEL)) as model:
+        with LocalModel(os.environ.get("NASCA_MD_MODEL", default_model())) as model:
             result = organize(source, model.classify)
         self.assertGreater(result.chunks, 0)
         for part in [header, *facts, table]:

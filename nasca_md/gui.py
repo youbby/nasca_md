@@ -49,7 +49,6 @@ class App:
         self.filename = tk.StringVar()
         self.status = tk.StringVar()
         self.info = doctor()
-        self.has_examples = (ROOT / "examples").is_dir()
         langs = self.info["ocr_languages"]
         if langs and "ko" not in langs:
             self.language.set(langs[0])
@@ -79,10 +78,7 @@ class App:
         selection.pack(fill="x")
         self.choose_btn = ttk.Button(selection, text="파일 선택", image=self.icons["folder"],
                                      compound="left", command=self.choose)
-        self.choose_btn.pack(side="left", padx=(0, 7 if self.has_examples else 12))
-        self.sample_btn = ttk.Button(selection, text="예제 선택", command=lambda: self.choose(True))
-        if self.has_examples:
-            self.sample_btn.pack(side="left", padx=(0, 12))
+        self.choose_btn.pack(side="left", padx=(0, 12))
         self.clear_btn = ttk.Button(selection, text="지우기", command=lambda: self.select(None))
         self.clear_btn.pack(side="right", padx=(12, 0))
         self.file_entry = ttk.Entry(selection, textvariable=self.filename, state="readonly", width=36)
@@ -228,6 +224,8 @@ class App:
             return
         if not viewer.path or not viewer.source or self.busy or panel.busy:
             return
+        if not panel.model.get() and not panel.choose_model():
+            return
         source, expected = viewer.path, viewer.source
         name = panel.model.get()
         output, target = destination(source)
@@ -324,11 +322,10 @@ class App:
     def environment(self) -> None:
         messagebox.showinfo("실행 환경", environment_text(self.info), parent=self.root)
 
-    def choose(self, sample: bool = False) -> None:
+    def choose(self) -> None:
         path = filedialog.askopenfilename(
             parent=self.root,
             title="접근이 허용된 문서 또는 이미지 선택",
-            initialdir=str(ROOT / "examples") if sample else None,
             filetypes=[
                 ("지원 문서와 이미지", "*.doc *.docx *.xlsx *.ppt *.pptx *.png *.jpg *.jpeg"),
                 ("Office 문서", "*.doc *.docx *.xlsx *.ppt *.pptx"),
@@ -363,8 +360,6 @@ class App:
         if self.path:
             app = OFFICE.get(self.path.suffix.lower(), "Windows OCR")
             title = f"{app}  ·  파일을 선택했습니다."
-        elif self.has_examples:
-            title = "‘예제 선택’에서 한글 샘플로 먼저 확인할 수 있습니다."
         else:
             title = "‘파일 선택’에서 조회가 허용된 문서나 이미지를 선택하세요."
         if not self.info["pywin32"] and (not self.path or self.path.suffix.lower() in OFFICE):
@@ -387,7 +382,6 @@ class App:
         allowed = ready and self.approved.get()
         for control, enabled in (
             (self.choose_btn, not self.busy),
-            (self.sample_btn, not self.busy),
             (self.clear_btn, ready),
             (self.confirm, ready),
             (self.formula_check, allowed),
@@ -468,6 +462,8 @@ class App:
             self.status.set("정리를 중지하고 있습니다. 저장된 변환 원문은 유지됩니다.")
             return
         if self.busy or not self.path or not self.result or not self.approved.get() or not self.result.markdown:
+            return
+        if not self.folder_panel.model.get() and not self.folder_panel.choose_model():
             return
         source, result = self.path, self.result
         name = self.folder_panel.model.get()

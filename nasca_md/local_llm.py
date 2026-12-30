@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import queue
 import subprocess
 import sys
@@ -12,17 +11,14 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import VENDOR
-from .files import is_link
 from .model import Stop
+from .model_location import MODEL_HINT, model_path
 from .organize import ROLES, SYSTEM, check_stop, organize
 
 ROOT = Path(__file__).resolve().parents[1]
-MODELS = ROOT / "models"
-_PREFERRED = "Qwen3-4B-Q4_K_M.gguf"
 _ERRORS = {
-    "LLM_MODEL": "run.py 옆 models 폴더에 승인된 Qwen3 GGUF 파일을 넣고 모델 확인을 누르세요.",
-    "LLM_DEPENDENCY": "llama-cpp-python과 CPU 라이브러리를 불러올 수 없습니다. Python 버전과 패키지를 확인하세요.",
+    "LLM_MODEL": MODEL_HINT,
+    "LLM_DEPENDENCY": "cyllama를 불러오지 못했습니다. run.py를 실행하는 Python에 requirements.txt를 설치하세요.",
     "LLM_LOAD": "모델을 불러올 수 없습니다. Qwen3 GGUF 파일, CPU 호환성과 여유 메모리를 확인하세요.",
     "LLM_WORKER": "모델 작업을 실행하지 못했습니다. Python 하위 프로세스 및 DLL 실행 권한과 CPU를 확인하세요.",
     "LLM_TIMEOUT": "로컬 모델 응답 시간이 초과됐습니다. 여유 메모리와 모델 크기를 확인하세요.",
@@ -34,41 +30,6 @@ def _error(code: str) -> Stop:
     return Stop(code, _ERRORS[code])
 
 
-def _model_files() -> list[str]:
-    try:
-        if is_link(MODELS):
-            return []
-        return sorted(
-            path.name for path in MODELS.iterdir()
-            if path.suffix.lower() == ".gguf" and not is_link(path) and path.is_file()
-        )
-    except OSError:
-        return []
-
-
-def _default_model() -> str:
-    names = _model_files()
-    return _PREFERRED if not names or _PREFERRED in names else names[0]
-
-
-DEFAULT_MODEL = _default_model()
-
-
-def _valid_header(path: Path) -> bool:
-    try:
-        with path.open("rb") as file:
-            return file.read(4) == b"GGUF"
-    except OSError:
-        return False
-
-
-def installed_models() -> list[str]:
-    names = [name for name in _model_files() if _valid_header(MODELS / name)]
-    if not names:
-        raise _error("LLM_MODEL")
-    return sorted(names, key=lambda name: (name != DEFAULT_MODEL, name))
-
-
 def _unique(items):
     result = dict(items)
     if len(items) != len(result):
@@ -77,36 +38,18 @@ def _unique(items):
 
 
 def _load(name: str):
-    if name not in installed_models():
-        raise _error("LLM_MODEL")
+    path = model_path(name)
     try:
-        from llama_cpp import GGML_TYPE_Q8_0, Llama
+        from .qwen import Qwen
     except (ImportError, OSError, RuntimeError):
         raise _error("LLM_DEPENDENCY") from None
-
-    threads = min(4, os.cpu_count() or 2)
-    # Windows CPU weight repacking can leave both the mapping and the working
-    # copy resident. Read directly and use an 8-bit KV cache on 8 GB desktops.
-    llm = Llama(
-        model_path=str(MODELS / name), n_ctx=4096, n_batch=128, n_threads=threads,
-        n_threads_batch=threads, n_gpu_layers=0, use_mmap=False, seed=42, verbose=False,
-        flash_attn=True, type_k=GGML_TYPE_Q8_0, type_v=GGML_TYPE_Q8_0,
-    )
-    if llm.metadata.get("general.architecture") != "qwen3":
-        llm.close()
-        raise _error("LLM_LOAD")
-    return llm
+    try:
+        return Qwen(path)
+    except (OSError, ValueError, RuntimeError, MemoryError):
+        raise _error("LLM_LOAD") from None
 
 
 def _predict(llm, rows: dict[str, str], context: str) -> dict[str, str]:
-    from llama_cpp import LlamaGrammar
-
-    schema = {
-        "type": "object",
-        "properties": {key: {"type": "string", "enum": list(ROLES)} for key in rows},
-        "required": list(rows), "additionalProperties": False,
-    }
-    grammar = LlamaGrammar.from_json_schema(json.dumps(schema, ensure_ascii=False), verbose=False)
     content = json.dumps(rows, ensure_ascii=False)
     if context:
         content = "기존 제목 " + json.dumps(context, ensure_ascii=False) + "\n" + content
@@ -116,12 +59,7 @@ def _predict(llm, rows: dict[str, str], context: str) -> dict[str, str]:
         f"<|im_start|>system\n{SYSTEM}<|im_end|>\n<|im_start|>user\n{content}<|im_end|>\n"
         "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     )
-    choice = llm.create_completion(
-        prompt=prompt, grammar=grammar, temperature=0, max_tokens=512, stop=["<|im_end|>"], seed=42,
-    )["choices"][0]
-    if choice["finish_reason"] != "stop":
-        raise _error("LLM_RESPONSE")
-    roles = json.loads(choice["text"], object_pairs_hook=_unique)
+    roles = json.loads(llm.complete(prompt, list(rows)), object_pairs_hook=_unique)
     if not isinstance(roles, dict) or roles.keys() != rows.keys() or any(v not in ROLES for v in roles.values()):
         raise _error("LLM_RESPONSE")
     return roles
@@ -250,14 +188,10 @@ class LocalModel:
             raise
 
     def _start(self):
-        if self.name not in installed_models():
-            raise _error("LLM_MODEL")
-        args = [sys.executable, "-B"]
-        if (VENDOR / "llama_cpp").is_dir():
-            args.append("-S")
+        model_path(self.name)
         try:
             self._process = subprocess.Popen(
-                [*args, str(ROOT / "run.py"), "--llm-worker"], cwd=ROOT,
+                [sys.executable, "-B", str(ROOT / "run.py"), "--llm-worker"], cwd=ROOT,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )

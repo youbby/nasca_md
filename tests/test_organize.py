@@ -12,7 +12,7 @@ from nasca_md import files, history
 from nasca_md.__main__ import main
 from nasca_md.batch import Options, convert_selected, scan_folder
 from nasca_md.history import load_history
-from nasca_md.local_llm import DEFAULT_MODEL, LocalModel
+from nasca_md.local_llm import LocalModel
 from nasca_md.md_jobs import destination
 from nasca_md.model import Report, Result, Stop
 from nasca_md.organize import organize
@@ -381,7 +381,7 @@ class WorkflowTests(unittest.TestCase):
     def test_cli_requires_approval_and_reuses_relative_path(self):
         self.raw.parent.mkdir(parents=True)
         self.raw.write_bytes(self.source.encode())
-        args = ["organize", str(self.raw), "--model", DEFAULT_MODEL, "--json"]
+        args = ["organize", str(self.raw), "--model", "test.gguf", "--json"]
         with redirect_stdout(io.StringIO()) as output:
             self.assertNotEqual(main(args), 0)
         self.assertEqual(json.loads(output.getvalue())["code"], "APPROVAL_REQUIRED")

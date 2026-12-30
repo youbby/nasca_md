@@ -13,8 +13,9 @@ from tkinter import filedialog, font, messagebox, ttk
 from .batch import Options, Outcome, convert_selected, scan_folder
 from .diagnostics import summary
 from .history import HISTORY_WARNING, History, clear_history, load_history
-from .local_llm import DEFAULT_MODEL, installed_models, probe_model
+from .local_llm import probe_model
 from .model import Document, Stop
+from .model_location import installed_models, select_model
 from .theme import BLUE, ERROR, SELECTION, TAB, GridTree, icon, status_bar
 
 IDLE = "하위 폴더를 포함해 DOC · DOCX · PPT · PPTX 파일을 찾습니다."
@@ -51,8 +52,12 @@ class FolderPanel(ttk.Frame):
         self.step = ""
         self.approved = tk.BooleanVar(value=False)
         self.use_ocr = tk.BooleanVar(value=False)
-        self.use_llm = tk.BooleanVar(value=True)
-        self.model = tk.StringVar(value=DEFAULT_MODEL)
+        try:
+            models = installed_models()
+        except Stop:
+            models = []
+        self.use_llm = tk.BooleanVar(value=bool(models))
+        self.model = tk.StringVar(value=models[0] if models else "")
         self.input_name = tk.StringVar(value="입력 폴더와 모든 하위 폴더를 검색합니다.")
         self.output_name = tk.StringVar(value="정리본은 output, 변환 원문은 output\\raw에 하위 폴더 구조를 유지합니다.")
         self.status = tk.StringVar(value=IDLE)
@@ -63,7 +68,7 @@ class FolderPanel(ttk.Frame):
         self.folder_icon = icon(self, "folder")
         self._paths()
         self._list()
-        self._actions()
+        self._actions(models)
         self.refresh()
 
     def _paths(self):
@@ -130,7 +135,7 @@ class FolderPanel(ttk.Frame):
         self.empty = ttk.Label(self.tree, text=IDLE, style="Empty.TLabel")
         self.empty.place(relx=0.5, rely=0.58, anchor="center")
 
-    def _actions(self):
+    def _actions(self, models: list[str]):
         status_bar(self, self.status, "DOC · DOCX · PPT · PPTX", "UTF-8")
         panel = ttk.Frame(self, style="Tools.TFrame")
         panel.pack(fill="x")
@@ -144,12 +149,14 @@ class FolderPanel(ttk.Frame):
         llm = ttk.Frame(self, style="Tools.TFrame")
         llm.pack(fill="x")
         self.llm_check = ttk.Checkbutton(
-            llm, text="로컬 LLM 정리", variable=self.use_llm, command=self._reset_approval,
+            llm, text="로컬 LLM 정리", variable=self.use_llm, command=self._toggle_llm,
         )
         self.llm_check.pack(side="left")
-        self.models = ttk.Combobox(llm, textvariable=self.model, values=(DEFAULT_MODEL,), width=35, state="readonly")
+        self.models = ttk.Combobox(llm, textvariable=self.model, values=models, width=35, state="readonly")
         self.models.pack(side="left", padx=5)
         self.models.bind("<<ComboboxSelected>>", lambda _: self._reset_approval())
+        self.pick_btn = ttk.Button(llm, text="모델 선택…", command=self.choose_model)
+        self.pick_btn.pack(side="left", padx=(0, 4))
         self.check_btn = ttk.Button(llm, text="모델 확인", command=self.check_models)
         self.check_btn.pack(side="left")
         self.llm_note = ttk.Label(llm, style="Note.TLabel", width=18)
@@ -167,13 +174,40 @@ class FolderPanel(ttk.Frame):
         self.bar = ttk.Progressbar(row, mode="determinate")
         self.bar.pack(fill="x", expand=True, padx=6, pady=8)
 
+    def _toggle_llm(self):
+        if self.use_llm.get() and not self.model.get() and not self.choose_model():
+            self.use_llm.set(False)
+        self._reset_approval()
+
+    def choose_model(self) -> bool:
+        if self.busy:
+            return False
+        filename = filedialog.askopenfilename(
+            parent=self.winfo_toplevel(), title="이 PC에 보관한 Qwen3 모델 선택",
+            filetypes=[("Qwen3 GGUF", "*.gguf")],
+        )
+        if not filename:
+            return False
+        path = Path(filename)
+        try:
+            select_model(path)
+        except Stop as exc:
+            messagebox.showerror("모델 선택", str(exc), parent=self.winfo_toplevel())
+            return False
+        self.models.configure(values=[path.name])
+        self.model.set(path.name)
+        self.use_llm.set(True)
+        self._reset_approval()
+        self.status.set("모델 위치를 기억했습니다. ‘모델 확인’으로 시험 문장을 처리해 보세요.")
+        return True
+
     def check_models(self):
         if self.busy:
             return
         self._reset_approval()
         self.stop.clear()
         selected = self.model.get()
-        self.status.set("models 폴더의 Qwen3를 불러와 내장 시험 문장으로 정리를 확인합니다.")
+        self.status.set("선택한 Qwen3로 시험 문장을 정리합니다.")
 
         def check():
             names = []
@@ -184,7 +218,7 @@ class FolderPanel(ttk.Frame):
             except Stop as exc:
                 self.events.put(("models", names, f"{exc.code}  ·  {exc}"))
             except OSError:
-                self.events.put(("models", names, "models 폴더와 Python 실행 권한을 확인하세요."))
+                self.events.put(("models", names, "모델 파일과 Python 실행 권한을 확인하세요."))
 
         self._launch(check)
 
@@ -366,10 +400,13 @@ class FolderPanel(ttk.Frame):
         checked = len(self.selected)
         organize = self.use_llm.get()
         self.models.configure(state="readonly" if idle and organize else "disabled")
-        self.llm_note.configure(text=(
-            "원문을 output\\raw에 모두 저장한 뒤 Qwen이 정리합니다."
-            if organize else "변환 원문만 output\\raw에 저장합니다. 나중에 같은 문서를 선택해 정리할 수 있습니다."
-        ))
+        if not self.model.get():
+            hint = "원문만 저장합니다. 정리하려면 GGUF 파일을 한 번 선택하세요."
+        elif organize:
+            hint = "원문을 output\\raw에 모두 저장한 뒤 Qwen이 정리합니다."
+        else:
+            hint = "변환 원문만 output\\raw에 저장합니다. 나중에 정리할 수 있습니다."
+        self.llm_note.configure(text=hint)
         self.confirm.configure(text=(
             "선택 문서의 추출·로컬 정리·저장이 허용됩니다." if organize else "선택한 문서의 추출 및 저장이 허용됩니다."
         ))
@@ -391,7 +428,7 @@ class FolderPanel(ttk.Frame):
             (self.failed_btn, idle and any(not o.report.ok for o in self.outcomes.values())),
             (self.confirm, idle and checked),
             (self.ocr_check, idle and ppt and self.languages),
-            (self.llm_check, idle), (self.check_btn, idle),
+            (self.llm_check, idle), (self.pick_btn, idle), (self.check_btn, idle),
             (self.convert_btn, idle and self.approved.get() and checked),
             (self.stop_btn, self.busy and not self.clearing and not self.stop.is_set()),
         ):

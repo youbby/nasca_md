@@ -176,6 +176,10 @@ class ViewerTabTests(unittest.TestCase):
         history = patch("nasca_md.history._history_dir", return_value=self.base / "history")
         history.start()
         self.addCleanup(history.stop)
+        self.enterContext(patch("nasca_md.model_location._settings_file", return_value=self.base / "user/model.txt"))
+        self.enterContext(patch("nasca_md.model_location.MODELS", self.base / "models"))
+        (self.base / "models").mkdir()
+        (self.base / "models/local.gguf").write_bytes(b"GGUF test")
         self.app = App(self.root)
         self.panel = self.app.folder_panel
         self.viewer = self.app.viewer
@@ -243,6 +247,54 @@ class ViewerTabTests(unittest.TestCase):
         self.assertFalse(view.source)
         self.assertIsNone(view.path)
         self.assertFalse((second / "output").exists())
+
+    def test_first_run_without_gguf_can_convert_raw_then_remember_a_model(self):
+        from nasca_md.folder_gui import FolderPanel
+
+        (self.base / "models/local.gguf").unlink()
+        first = FolderPanel(self.root, self.app.info, lambda busy: None)
+        self.assertFalse(first.use_llm.get())
+        self.assertEqual(first.model.get(), "")
+        self.assertIn("원문만", first.llm_note.cget("text"))
+        with patch("nasca_md.folder_gui.filedialog.askopenfilename", return_value=""):
+            first.llm_check.invoke()
+        self.assertFalse(first.use_llm.get())
+        model = self.base / "한 번만.gguf"
+        model.write_bytes(b"GGUF test")
+        with patch("nasca_md.folder_gui.filedialog.askopenfilename", return_value=str(model)):
+            first.pick_btn.invoke()
+        self.assertTrue(first.use_llm.get())
+        first.destroy()
+        again = FolderPanel(self.root, self.app.info, lambda busy: None)
+        self.assertTrue(again.use_llm.get())
+        self.assertEqual(again.model.get(), model.name)
+        self.assertEqual(tuple(again.models.cget("values")), (model.name,))
+        again.destroy()
+
+    def test_select_gguf_once_without_copying_it_or_starting_inference(self):
+        from nasca_md.model_location import default_model, model_path
+
+        panel = self.panel
+        chosen = self.base / "한글 경로" / "새 모델.gguf"
+        chosen.parent.mkdir()
+        chosen.write_bytes(b"GGUF test")
+        panel.approved.set(True)
+        with patch("nasca_md.folder_gui.filedialog.askopenfilename", return_value=str(chosen)), \
+             patch("nasca_md.folder_gui.probe_model") as probe:
+            panel.pick_btn.invoke()
+            probe.assert_not_called()
+        self.assertEqual(panel.model.get(), chosen.name)
+        self.assertEqual(model_path(default_model()), chosen)
+        self.assertTrue(panel.use_llm.get())
+        self.assertFalse(panel.approved.get())
+        self.assertEqual(list(self.base.rglob(chosen.name)), [chosen])
+        with patch("nasca_md.folder_gui.filedialog.askopenfilename", return_value=""):
+            panel.pick_btn.invoke()
+        self.assertEqual(panel.model.get(), chosen.name)
+        self.assertEqual(model_path(default_model()), chosen)
+        panel.busy = True
+        panel.refresh()
+        self.assertIn("disabled", panel.pick_btn.state())
 
     def test_folder_model_selection_raw_retry_from_viewer_and_history(self):
         panel, view = self.panel, self.viewer

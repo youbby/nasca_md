@@ -5,8 +5,8 @@ from __future__ import annotations
 import importlib.metadata
 import platform
 import sys
+import sysconfig
 
-from . import ABI
 from .model import OFFICE, STAGES, Report
 
 COUNTS = {
@@ -61,14 +61,16 @@ def doctor() -> dict:
     except (ImportError, OSError, RuntimeError):
         available = []
     try:
-        llama = importlib.metadata.version("llama-cpp-python")
+        llama = importlib.metadata.version("cyllama")
     except importlib.metadata.PackageNotFoundError:
         llama = None
     return {
         "os": platform.system(),
         "python": platform.python_version(),
-        "abi": ABI,
-        "llama_cpp": llama,
+        "abi": sysconfig.get_config_var("SOABI") or (
+            f"cp{sys.version_info.major}{sys.version_info.minor}-{sysconfig.get_platform().replace('-', '_')}"
+        ),
+        "cyllama": llama,
         "pywin32": version,
         "registered": {name: _registered(name) for name in dict.fromkeys(OFFICE.values())},
         "ocr_languages": available,
@@ -80,12 +82,14 @@ def environment_text(info: dict) -> str:
         f"{info['os']}   ·   Python {info['python']} ({info['abi']})   ·   pywin32 {info['pywin32'] or '확인 불가'}",
         "    ".join(f"{name} {'등록됨' if ok else '미확인'}" for name, ok in info["registered"].items()),
         "Windows OCR 언어   " + (", ".join(info["ocr_languages"]) or "미설치 또는 확인 불가"),
-        f"llama-cpp-python   {info['llama_cpp'] or '확인 불가'}   ·   Qwen3 실행은 ‘모델 확인’에서 시험하세요.",
+        f"cyllama   {info['cyllama'] or '확인 불가'}   ·   Qwen3 실행은 ‘모델 확인’에서 시험하세요.",
     ]
     if not info["pywin32"]:
         rows.append("Office 변환에는 run.py를 실행하는 Python에 requirements.txt의 pywin32가 필요합니다.")
     if not info["ocr_languages"]:
         rows.append("OCR에는 Python 3.11 이상, requirements.txt의 winrt 패키지와 Windows OCR 언어 팩이 필요합니다.")
+    if not info["cyllama"]:
+        rows.append("로컬 정리에는 requirements.txt의 cyllama와 Qwen3 GGUF 파일이 필요합니다.")
     rows.append("설치 정보만 확인했습니다. 문서를 열거나 변환 권한을 확인하지 않습니다.")
     return "\n".join(rows)
 

@@ -5,17 +5,18 @@ from __future__ import annotations
 import stat
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from threading import Event
 
 from . import files
 from .history import HISTORY_WARNING, Previous, begin_tracking, load_history, remember
-from .local_llm import DEFAULT_MODEL, LocalModel
+from .local_llm import LocalModel
 from .md_jobs import markdown_digest, organize_saved, save_raw
 from .md_view import read_source
 from .model import FOLDER_FORMATS, Document, Report, Stop
+from .model_location import default_model
 from .service import TIMEOUT, analyze
 
 
@@ -26,7 +27,7 @@ class Options:
     language: str = "ko"
     timeout: int = TIMEOUT
     reconvert: frozenset[Document] = frozenset()
-    model: str | None = DEFAULT_MODEL
+    model: str | None = field(default_factory=default_model)
 
 
 @dataclass

@@ -45,12 +45,12 @@ class DesktopTests(unittest.TestCase):
     def test_word(self):
         self.check_sample("docx", "word.md", "Word")
 
-    @unittest.skipUnless(os.environ.get("NASCA_MD_LLM_LIVE") == "1", "requires Qwen3 in models")
+    @unittest.skipUnless(os.environ.get("NASCA_MD_LLM_LIVE") == "1", "requires a selected Qwen3 GGUF")
     def test_batch_worker_order_for_office_then_qwen(self):
         import subprocess
 
         from nasca_md.batch import Options, convert_selected, scan_folder
-        from nasca_md.local_llm import DEFAULT_MODEL
+        from nasca_md.model_location import default_model
 
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "업무"
@@ -70,7 +70,7 @@ class DesktopTests(unittest.TestCase):
                 children.append((args[-1], process))
                 return process
 
-            options = Options(True, model=os.environ.get("NASCA_MD_MODEL", DEFAULT_MODEL))
+            options = Options(True, model=os.environ.get("NASCA_MD_MODEL", default_model()))
             with (
                 patch("nasca_md.history._history_dir", return_value=Path(tmp) / "history"),
                 patch("subprocess.Popen", side_effect=trace),
@@ -103,8 +103,8 @@ class DesktopTests(unittest.TestCase):
         app = App(root)
         panel = app.folder_panel
         self.assertEqual(app.modes.index("current"), 0)
-        self.assertTrue(panel.use_llm.get())
-        panel.llm_check.invoke()  # This suite only needs Office and Windows OCR.
+        if panel.use_llm.get():
+            panel.llm_check.invoke()  # This suite only needs Office and Windows OCR.
 
         def wait_for_idle():
             limit = time.monotonic() + 130

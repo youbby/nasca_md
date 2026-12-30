@@ -8,6 +8,7 @@ wheelhouse/
 /llm/
 /models/
 *.gguf
+*.whl
 *.zip
 dist/
 output/
