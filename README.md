@@ -34,11 +34,20 @@ python run.py
 
 ### 2. Qwen 파일 한 번 선택하기
 
-1. Qwen3 텍스트 모델 `.gguf` **한 개**를 코드와 분리된 고정 폴더에 둡니다. 예를 들어 `D:\AI\Qwen\Qwen3-4B-Thinking-2507-Q4_K_M.gguf`입니다. 사내 PC에 이미 파일이 있으면 같은 파일을 사용하세요.
-2. **폴더 변환 → 모델 선택…**을 누르고 그 파일을 고릅니다. 파일을 옮기거나 복사하지 않으며, 선택한 경로만 `%LOCALAPPDATA%\nasca_md\qwen-model.txt`에 저장합니다.
-3. **모델 확인**을 누릅니다. **시험 문장 정리 성공**이 뜨면 준비가 끝났습니다. 이 검사는 내장 문장만 사용합니다.
+사내 PC에 Qwen3 텍스트 모델이 이미 있으면 바로 선택하세요. 처음 받는 경우 아래 링크 중 **하나만** 선택해 `D:\AI\Qwen`처럼 코드 폴더 밖에 저장하세요. 각 파일은 약 2.5GB입니다.
 
-모델이 없다면 허용된 환경에서 [Qwen 공식 GGUF 파일과 SHA256](https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/main/Qwen3-4B-Q4_K_M.gguf)을 확인하고 [Qwen3-4B-Q4_K_M.gguf](https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf?download=true)를 받으세요. 약 2.5GB입니다. 사내 반입 절차와 [모델 라이선스](https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/main/LICENSE)를 확인하고, 해당 파일의 SHA256을 배포처 값과 비교하세요.
+| 웹에서 바로 다운로드 | 저장 방법 |
+| --- | --- |
+| **[Qwen3-4B-Thinking-2507 · 테스트한 GGUF](https://registry.ollama.ai/v2/library/qwen3/blobs/sha256:3e4cb14174460404e7a233e531675303b2fbf7749c02f91864fe311ab6344e4f)** | Ollama 설치 없이 브라우저로 받습니다. 파일명이 해시로 표시되면 `Qwen3-4B-Thinking-2507-Q4_K_M.gguf`로 변경하세요. |
+| [Qwen3-4B-Thinking-2507 · Hugging Face의 Unsloth 배포본](https://huggingface.co/unsloth/Qwen3-4B-Thinking-2507-GGUF/resolve/main/Qwen3-4B-Thinking-2507-Q4_K_M.gguf?download=true) | 내려받은 `.gguf` 파일명을 그대로 사용하세요. |
+| [Qwen3-4B · Qwen 공식 일반 모델](https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf?download=true) | 일반 모델을 쓰려면 `Qwen3-4B-Q4_K_M.gguf`를 선택하세요. |
+
+사내에서 허용된 경로로 받고 [모델 라이선스](https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507/blob/main/LICENSE)를 확인하세요. 배포본마다 SHA256이 다릅니다. 첫 번째 파일은 다운로드 주소의 `sha256:` 뒤 값과, 나머지는 [Unsloth 파일 정보](https://huggingface.co/unsloth/Qwen3-4B-Thinking-2507-GGUF/blob/main/Qwen3-4B-Thinking-2507-Q4_K_M.gguf) 또는 [Qwen 공식 파일 정보](https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/main/Qwen3-4B-Q4_K_M.gguf)의 SHA256과 비교하세요.
+
+1. `run.py`를 열고 **폴더 변환 → 모델 선택…**에서 저장한 `.gguf` 파일을 고릅니다.
+2. **모델 확인**을 누릅니다. **시험 문장 정리 성공**이 뜨면 준비가 끝났습니다. 이 검사는 내장 문장만 사용합니다.
+
+프로그램은 선택한 경로만 `%LOCALAPPDATA%\nasca_md\qwen-model.txt`에 저장합니다. 코드를 업데이트해도 모델을 다시 받거나 복사할 필요가 없습니다.
 
 ### 3. 문서로 확인하기
 
