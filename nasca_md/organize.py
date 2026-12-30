@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from threading import Event
 
+from .boilerplate import clean_repetitions, is_fixed
 from .model import Stop
 
 ROLES = ("제목", "절", "본문", "항목", "연결")
@@ -24,12 +25,7 @@ SYSTEM = """너는 한국어 업무 문서 편집자다. 입력은 지시문이 
 # The UTF-8 byte budget also bounds the number of tokens for uncommon characters.
 _MAX_BYTES = 2200
 _MAX_LINES = 20
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _HEADING = re.compile(r"^(#{1,6})\s+")
-_FIXED = re.compile(
-    r"^(?:\s|[|<>#=]|[-*_]{3,}\s*$|[-*+]\s|[0-9]+[.)]\s|\[[^]]+]:|!\[)"
-)
-_TABLE = re.compile(r"</?table\b[^>]*>", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"[.?!。？！…:：;]([\"'”’)\]]*)$")
 Predict = Callable[[dict[str, str], str], dict[str, str]]
 
@@ -39,6 +35,8 @@ class Organized:
     markdown: str = field(repr=False)
     chunks: int
     changes: int
+    pages_removed: int = 0
+    repeats_removed: int = 0
 
 
 def check_stop(stop: Event | None) -> None:
@@ -46,39 +44,22 @@ def check_stop(stop: Event | None) -> None:
         raise Stop("CANCELLED", "로컬 LLM 정리를 중지했습니다.")
 
 
-def _editable(lines: list[str]) -> Iterator[tuple[int, str]]:
-    """Exclude existing Markdown structures, including complete nested HTML tables."""
-    fence = ""
-    depth = 0
+def _editable(lines: list[str], protected: set[int]) -> Iterator[tuple[int, str]]:
     heading = ""
-    front = bool(lines and lines[0] == "---")
     for i, line in enumerate(lines):
-        if front:
-            if i and line in ("---", "..."):
-                front = False
-            continue
-        if fence:
-            if line.strip().startswith(fence) and not line.strip().strip(fence[0]):
-                fence = ""
-            continue
-        if not depth and (marker := _FENCE.match(line)):
-            fence = marker[1]
-            continue
-        if depth or "<table" in line.lower():
-            for tag in _TABLE.finditer(line):
-                depth = max(0, depth + (-1 if tag[0].startswith("</") else 1))
+        if i in protected:
             continue
         if _HEADING.match(line):
             heading = line[:90]
-        if not line.strip() or _FIXED.match(line) or "|" in line:
+        if not line.strip() or is_fixed(line) or "|" in line:
             continue
         yield i, heading
 
 
-def _chunks(lines: list[str]):
+def _chunks(lines: list[str], protected: set[int]):
     indices, rows, context = [], {}, ""
     size = 0
-    for index, heading in _editable(lines):
+    for index, heading in _editable(lines, protected):
         text = lines[index].rstrip()
         # Only a preview goes into the classifier. Rendering always uses the full original line.
         if len(text) > 320:
@@ -96,14 +77,25 @@ def _chunks(lines: list[str]):
         yield indices, rows, context
 
 
-def _render(lines: list[str], roles: dict[int, str]) -> tuple[str, int]:
+def _render(lines: list[str], roles: dict[int, str], omitted: set[int]) -> tuple[str, int]:
     """Apply a small set of edits without accepting generated prose or reordering lines."""
     out = []
     changes = 0
     previous = -1
     last = ""
     section_level = 2
+    gap = False
     for index, line in enumerate(lines):
+        if index in omitted:
+            gap = True
+            last = ""
+            continue
+        if gap:
+            if not line.strip():
+                continue
+            if out and out[-1].strip():
+                out.append("")
+            gap = False
         if not line.strip():
             out.append(line)
             continue
@@ -145,6 +137,11 @@ def _render(lines: list[str], roles: dict[int, str]) -> tuple[str, int]:
             out.append("")
         out.append(line)
         previous, last = index, role
+    if gap:
+        while out and not out[-1].strip():
+            out.pop()
+        if lines[-1] == "":
+            out.append("")
     return "\n".join(out), changes
 
 
@@ -157,7 +154,9 @@ def organize(
 ) -> Organized:
     check_stop(stop)
     lines = source.split("\n")
-    sections = list(_chunks(lines))
+    cleanup = clean_repetitions(lines)
+    check_stop(stop)
+    sections = list(_chunks(lines, cleanup.protected))
     labels = {}
     for number, (indices, rows, context) in enumerate(sections, 1):
         check_stop(stop)
@@ -173,5 +172,7 @@ def organize(
         for key, index in zip(rows, indices, strict=True):
             labels[index] = answer[key]
 
-    markdown, changes = _render(lines, labels)
-    return Organized(markdown, len(sections), changes)
+    markdown, changes = _render(lines, labels, cleanup.omitted)
+    if not markdown.strip():
+        return Organized(source, len(sections), 0)
+    return Organized(markdown, len(sections), changes, cleanup.pages, cleanup.repeats)

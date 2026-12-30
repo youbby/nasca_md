@@ -25,6 +25,8 @@ COUNTS = {
     "ocr_splits": "OCR 확인 분할",
     "llm_chunks": "LLM 처리 구간",
     "llm_changes": "구조 정리",
+    "page_numbers_removed": "제거한 페이지 번호",
+    "repeats_removed": "제거한 반복 표기",
     "shapes": "도형",
     "lines": "인식 줄",
     "hidden_cells": "제외한 숨김 셀",

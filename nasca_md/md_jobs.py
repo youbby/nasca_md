@@ -140,6 +140,10 @@ def organize_saved(
         result = organize(text, model.classify, stop=model.stop, progress=progress)
         report.count("llm_chunks", result.chunks)
         report.count("llm_changes", result.changes)
+        if result.pages_removed:
+            report.count("page_numbers_removed", result.pages_removed)
+        if result.repeats_removed:
+            report.count("repeats_removed", result.repeats_removed)
         check_stop(model.stop)
         if recheck:
             recheck()
@@ -164,7 +168,9 @@ def organize_saved(
                     break
                 number += 1
         if saved.ok:
-            if not result.chunks:
+            if result.pages_removed or result.repeats_removed:
+                saved.message = "페이지 번호와 반복 표기를 정리하고 저장된 내용을 확인했습니다."
+            elif not result.chunks:
                 saved.message = "바꿀 일반 본문이 없어 기존 표와 문서 구조를 그대로 저장했습니다."
             elif not result.changes:
                 saved.message = "로컬 LLM이 문서 구조를 확인했습니다. 기존 구조를 유지했습니다."

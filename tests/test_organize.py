@@ -262,6 +262,23 @@ class WorkflowTests(unittest.TestCase):
         for private in ("테스트.v1", "CN20", "점검 방법", str(self.root)):
             self.assertNotIn(private, diag)
 
+    def test_only_organized_output_loses_footer_and_diagnostics_only_record_counts(self):
+        from nasca_md.diagnostics import summary
+
+        source = "작성자: 홍대리\n\n코드 AB123\n\nPage 1\n\n작성자: 홍대리\n\n코드 CD456\n\nPage 2\n"
+        self.payload.markdown = source
+        raw = self.item(Options(True, model=None))
+        self.assertEqual(raw.target.read_bytes(), source.encode())
+        item = self.item()
+        self.reader.assert_called_once()
+        self.assertTrue(item.report.ok)
+        self.assertEqual(item.raw.read_bytes(), source.encode())
+        self.assertEqual(item.target.read_text("utf-8"), "작성자: 홍대리\n\n## 코드 AB123\n\n코드 CD456\n")
+        self.assertIn("제거한 페이지 번호 2", summary(item.report))
+        self.assertIn("제거한 반복 표기 1", summary(item.report))
+        for private in ("홍대리", "AB123", "CD456"):
+            self.assertNotIn(private, report_json(item.report))
+
     def test_missing_model_retry_reuses_raw_and_skips_office(self):
         self.check.side_effect = Stop("LLM_LOAD", "모델 확인 필요")
         failed = self.item()
