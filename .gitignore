@@ -26,4 +26,5 @@ output/
 *.md
 *.html
 !README.md
+!/TEAM_GUIDE.md
 ~$*
