@@ -14,6 +14,13 @@ from nasca_md.service import ROOT, analyze
 
 
 class DirectScriptTests(unittest.TestCase):
+    def test_plain_pip_install_can_find_the_pinned_cpu_wheel(self):
+        requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        # PyPI serves a source archive with a different hash for this release.
+        self.assertIn("--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu", requirements)
+        self.assertIn("--only-binary=:all:", requirements)
+        self.assertIn("--require-hashes", requirements)
+
     def test_office_ocr_and_qwen_share_the_offline_requirements(self):
         requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
         for package in ("pywin32", "winrt-runtime", "winrt-Windows.Media.Ocr", "llama-cpp-python", "numpy"):

@@ -1,3 +1,9 @@
+# The pinned llama-cpp-python CPU wheel is published separately from the PyPI source archive.
+# setup_offline.py uses --no-index and reads only the wheels already in wheelhouse.
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+--only-binary=:all:
+--require-hashes
+
 # Windows desktop Office. Hashes cover the published Windows wheels by Python ABI and architecture.
 pywin32==312 ; sys_platform == "win32" \
     --hash=sha256:772235332b5d1024c696f11cea1ae4be7930f0a8b894bb43db14e3f435f1ff7e \
@@ -62,7 +68,7 @@ winrt-Windows.Storage==4!10.0.28000.3231 ; sys_platform == "win32" and python_ve
 winrt-Windows.Storage.Streams==4!10.0.28000.3231 ; sys_platform == "win32" and python_version >= "3.11" \
     --hash=sha256:b6ac387a83520ee3c4f27ee728612c108751fcbeaa1af7cddc75e786ec8fe7c3
 
-# Local Qwen GGUF inference. Use the official llama-cpp-python CPU wheel index when preparing wheelhouse.
+# Local Qwen GGUF inference on Windows x64.
 llama-cpp-python==0.3.36 ; sys_platform == "win32" and platform_machine == "AMD64" and python_version >= "3.11" and python_version < "3.15" \
     --hash=sha256:ae5e88a2cf464e5a2dde7c8898c2d5c71cc24d03cac6396bf7509456bde0b9fb
 numpy==2.4.6 ; sys_platform == "win32" and platform_machine == "AMD64" and python_version >= "3.11" and python_version < "3.15" \

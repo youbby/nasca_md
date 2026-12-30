@@ -53,19 +53,42 @@ python run.py
 
 ### 3단계 빠진 패키지와 Qwen 준비
 
-**패키지가 이미 있고 `models`에 GGUF가 있으면 [4단계](#4단계-qwen-정리와-ocr을-차례로-확인)로 갑니다.** 아래 다운로드는 인터넷 사용이 허용된 PC에서만 진행하세요. 사내에서 pip를 쓸 수 없으면 [5단계](#5단계-사내에서-설치할-수-없으면-실행-폴더-전달)로 갑니다.
+**패키지가 이미 있고 `models`에 GGUF가 있으면 [4단계](#4단계-qwen-정리와-ocr을-차례로-확인)로 갑니다.** 다운로드는 인터넷 사용이 허용된 PC에서만 진행하세요. 사내에서 pip를 쓸 수 없으면 [5단계](#5단계-사내에서-설치할-수-없으면-실행-폴더-전달)로 갑니다.
 
 **A. 실행 패키지 설치**
 
-GitHub 소스의 `run.py`가 있는 폴더에서 실행하세요. Office, OCR, Qwen용 Python 패키지를 [requirements.txt](requirements.txt) 하나로 관리합니다. 첫 줄은 [CPU용 사전 빌드 패키지](https://llama-cpp-python.readthedocs.io/en/latest/#installation) 등을 `wheelhouse`에 받고, 두 번째 줄은 [setup_offline.py](setup_offline.py)로 로컬 패키지의 해시를 확인한 뒤 `vendor`에 설치합니다. 이미 승인된 휠이 있으면 첫 줄을 생략합니다.
+`run.py`가 있는 폴더에서 아래 방법 중 하나만 사용하세요. [requirements.txt](requirements.txt)에 Office, OCR, Qwen용 패키지와 [llama-cpp-python의 CPU 휠 저장소](https://llama-cpp-python.readthedocs.io/en/latest/#installation)를 지정했습니다. 해시가 일치하는 빌드 완료 파일(`.whl`)을 사용합니다.
+
+**현재 Python에 직접 설치할 수 있으면** 다음 두 줄을 실행하세요. 이 방법은 현재 Python의 패키지 버전을 바꿀 수 있습니다.
 
 ```powershell
-python -m pip download --only-binary=:all: --require-hashes --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r requirements.txt -d wheelhouse
+python -m pip install -r requirements.txt
+python run.py doctor
+```
+
+**프로젝트 안에만 설치하거나 인터넷이 차단된 경우** 아래 순서로 진행하세요.
+
+1. 다운로드가 허용된 PC에서 실행할 PC와 같은 Windows용 Python 버전과 아키텍처로 휠을 받습니다. 준비된 `wheelhouse`가 있다면 생략하세요.
+
+```powershell
+python -m pip download -r requirements.txt -d wheelhouse
+```
+
+2. 실행할 PC의 소스 폴더에 `wheelhouse`를 두고 [setup_offline.py](setup_offline.py)를 실행하세요. 인터넷에 연결하지 않고 `vendor`에 설치합니다. 이미 있는 `vendor`를 덮어쓰지 않으므로 다시 준비할 때는 새 소스 폴더를 사용하세요.
+
+```powershell
 python setup_offline.py
 python run.py doctor
 ```
 
-시스템 Python의 패키지 폴더를 변경하지 않습니다. 재설치할 때는 기존 `vendor`를 덮어쓰지 않으므로 새 소스 폴더를 사용하세요. 2단계에서 `pywin32`가 없어 멈췄다면 지금 원문 변환을 다시 확인하세요.
+| 설치 중 보이는 메시지 | 다음 조치 |
+| --- | --- |
+| `llama_cpp_python-0.3.36.tar.gz`와 `DO NOT MATCH THE HASHES` | 최신 `requirements.txt`를 받아 다시 실행합니다. 이 버전에서는 Windows x64용 `.whl`이 선택돼야 합니다. 휠 자체의 해시가 다르면 설치를 멈추고 배포 파일을 확인하세요. |
+| `No matching distribution found` | `python run.py doctor`에서 Windows용 CPython 3.11~3.14 x64인지 확인합니다. 사내 저장소에 CPU 휠이 없으면 위의 오프라인 설치를 사용하세요. |
+| `ProxyError`, `CERTIFICATE_VERIFY_FAILED`, 연결 시간 초과 | 허용된 PC에서 `wheelhouse`를 준비합니다. 사내에서 pip 자체를 쓸 수 없으면 [5단계](#5단계-사내에서-설치할-수-없으면-실행-폴더-전달) 실행 폴더를 전달하세요. |
+| `WinError 5`, `Permission denied` | 쓰기가 허용된 프로젝트 폴더에서 `setup_offline.py`를 실행하거나 준비된 실행 폴더를 사용하세요. |
+
+`doctor`에 `pywin32`와 `llama-cpp-python` 버전이 표시되면 패키지 설치가 확인된 것입니다. 2단계에서 멈췄다면 원문 변환부터 다시 확인하세요.
 
 **B. Qwen 모델 준비**
 
