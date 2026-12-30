@@ -8,8 +8,9 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
-from .files import matches_utf8, write_new
+from .files import WriteTarget, check_output, matches_utf8, write_new
 from .model import Report, Result, Stop
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,7 +92,32 @@ def analyze(
     return Result(report)
 
 
-def save_markdown(result: Result, target: Path) -> Report:
+@contextmanager
+def _write_markdown(target: Path | WriteTarget, text: str):
+    """Verify replacements alongside the destination before publishing them."""
+    if isinstance(target, Path):
+        target = WriteTarget(target)
+    if target.version is None:
+        write_new(target.path, text, ".md")
+        yield target.path
+        return
+    check_output(target.path, ".md", allow_existing=True)
+    target.check()
+    staged = target.path.with_name(f".{uuid4().hex}.md")
+    write_new(staged, text, ".md")
+    try:
+        yield staged
+        target.check()
+        staged.replace(target.path)
+    except Exception:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            raise Stop("PARTIAL", "덮어쓰기를 중단했습니다. 저장 폴더의 임시 MD 파일을 확인하세요.") from None
+        raise
+
+
+def save_markdown(result: Result, target: Path | WriteTarget) -> Report:
     report = Report(**result.report.public())
     if not report.ok:
         return report
@@ -100,14 +126,16 @@ def save_markdown(result: Result, target: Path) -> Report:
     try:
         if not result.markdown or result.report.mode not in ("preview", "convert"):
             raise Stop("NO_PREVIEW", "승인된 미리보기 또는 변환 결과만 저장할 수 있습니다.")
-        write_new(target, result.markdown, ".md")
-        report.advance("verify")
-        if not matches_utf8(target, result.markdown):
-            raise Stop("MISMATCH", "다시 읽은 파일이 생성한 Markdown과 일치하지 않습니다.")
+        with _write_markdown(target, result.markdown) as path:
+            report.advance("verify")
+            if not matches_utf8(path, result.markdown):
+                raise Stop("MISMATCH", "다시 읽은 파일이 생성한 Markdown과 일치하지 않습니다.")
         report.succeed("UTF-8 저장 후 다시 읽어 Markdown 내용이 일치함을 확인했습니다.")
     except (OSError, ValueError, Stop) as exc:
         report.fail(exc)
-        if report.stage == "verify":
+        if isinstance(target, WriteTarget) and target.version is not None:
+            report.warn("기존 파일을 교체하지 않았습니다. 저장 위치와 파일 상태를 확인하세요.")
+        elif report.stage == "verify":
             report.warn(
                 "쓰기는 완료됐습니다. 생성한 파일은 그대로 두었습니다. 저장 위치와 사내 정책을 확인하세요."
             )

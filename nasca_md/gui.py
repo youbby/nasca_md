@@ -16,6 +16,7 @@ from .history import HISTORY_WARNING, load_history, remember
 from .local_llm import LocalModel
 from .md_jobs import destination, markdown_digest, organize_saved, save_single
 from .model import IMAGES, OFFICE, Report, Result, Stop
+from .save_dialog import choose_outputs
 from .service import ROOT, analyze, save_markdown, save_report
 from .theme import (
     BG,
@@ -229,6 +230,7 @@ class App:
         source, expected = viewer.path, viewer.source
         name = panel.model.get()
         output, target = destination(source)
+        selected = target
         folder = panel.folder
         match = next(((doc, p) for doc, p in panel.history.records.items() if p.raw == source and p.unchanged), None)
         number = 1
@@ -237,12 +239,16 @@ class App:
             output = folder / "output"
             target = files.output_path(output, doc.path.relative_to(folder))
             number = previous.number
+            selected = target.with_name(previous.target.name)
         if not messagebox.askyesno(
             "로컬 LLM 정리",
             f"{source.name}\n\n이 PC의 {name} 모델로 제목, 목록, 문단을 정리할까요?\n"
-            f"저장 폴더    {target.parent}\n\n원문과 기존 파일은 유지합니다. 승인된 문서에만 사용하세요.",
+            f"저장 폴더    {target.parent}\n\n정리할 원문은 유지합니다. 승인된 문서에만 사용하세요.",
             parent=self.root, default=messagebox.NO,
         ):
+            return
+        plan = choose_outputs(self.root, source, final=selected)
+        if not plan:
             return
         stop = self.organizing = threading.Event()
         for index in (0, 1):
@@ -257,10 +263,11 @@ class App:
             with LocalModel(name, stop) as client:
                 result, path, final_number = organize_saved(
                     source, client, output=output, target=target, number=number, expected_digest=markdown_digest(expected),
+                    choice=plan.final,
                 )
             history = None
             if result.ok and match:
-                if not remember(folder, doc, number, final_number):
+                if not remember(folder, doc, number, final_number, raw=source, target=path):
                     result.warn(HISTORY_WARNING)
                 history = load_history(folder, panel.docs, discover=False)
             return result, path, history
@@ -280,7 +287,7 @@ class App:
                 viewer.status.set(f"{result.code}  ·  {result.message}")
                 return
             if history:
-                panel.history = history
+                panel.update_history(history, {doc})
                 panel.outcomes[doc] = Outcome(doc, result, path, source)
                 panel._paint(doc)
                 panel.refresh()
@@ -474,6 +481,13 @@ class App:
             parent=self.root, default=messagebox.NO,
         ):
             return
+        output = source.parent / "output"
+        relative = Path(source.name)
+        plan = choose_outputs(
+            self.root, source, raw=files.output_path(output, relative, raw=True), final=files.output_path(output, relative),
+        )
+        if not plan:
+            return
         stop = self.saving = threading.Event()
         self.busy = True
         self.refresh()
@@ -483,7 +497,7 @@ class App:
 
         def work():
             try:
-                self.messages.put(save_single(result, source, name, stop))
+                self.messages.put(save_single(result, source, name, stop, plan=plan))
             except Exception as exc:  # noqa: BLE001 - always restore the UI without exposing text
                 report = Report("convert", stage="organize")
                 report.fail(exc)
@@ -497,15 +511,18 @@ class App:
             return
         path = filedialog.asksaveasfilename(
             parent=self.root,
-            title="승인된 위치에 새 Markdown 파일 저장",
+            title="승인된 위치에 Markdown 파일 저장",
             initialfile=self.path.stem + ".md",
             defaultextension=".md",
             filetypes=[("Markdown", "*.md")],
             confirmoverwrite=False,
         )
         if path:
-            report = save_markdown(self.result, Path(path))
-            self.saved_path = Path(path) if report.ok else None
+            plan = choose_outputs(self.root, self.path, raw=Path(path))
+            if not plan:
+                return
+            report = save_markdown(self.result, plan.raw)
+            self.saved_path = plan.raw.path if report.ok else None
             self.show_report(report)
 
     def export_report(self) -> None:

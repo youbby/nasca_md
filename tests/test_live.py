@@ -172,20 +172,21 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(panel.selected, {panel.docs[0]})
             panel.all_btn.invoke()
             panel.confirm.invoke()
-            with patch("nasca_md.folder_gui.messagebox.askyesnocancel", return_value=None):
+            wait = "nasca_md.save_dialog._NameDialog.wait_window"
+            with patch(wait, side_effect=lambda dialog: dialog.cancel()):
                 panel.convert_btn.invoke()
             self.assertFalse(panel.busy)
             self.assertEqual(list((base / "output").rglob("*.md")), [target])
-            with patch("nasca_md.folder_gui.messagebox.askyesnocancel", return_value=False) as confirm:
+            with patch(wait, side_effect=lambda dialog: dialog.skip.invoke()) as confirm:
                 panel.convert_btn.invoke()
-                self.assertEqual(confirm.call_args.kwargs["default"], "no")
+                confirm.assert_called_once()
             wait_for_idle()
             self.assertEqual(panel.tree.set("1", "stage"), "건너뜀")
             self.assertEqual(panel.tree.set("0", "stage"), "원문 저장")
             self.assertEqual(len(list((base / "output").rglob("*.md"))), 2)
             panel.select([panel.docs[1]])
             panel.confirm.invoke()
-            with patch("nasca_md.folder_gui.messagebox.askyesnocancel", return_value=True):
+            with patch(wait, side_effect=lambda dialog: dialog.rename_button.invoke()):
                 panel.convert_btn.invoke()
             wait_for_idle()
             self.assertTrue(target.with_name("검토 (2).md").is_file())

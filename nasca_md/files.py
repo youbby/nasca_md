@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
@@ -69,6 +72,35 @@ def numbered_path(path: Path, number: int) -> Path:
     return path if number == 1 else path.with_name(f"{path.stem} ({number}){path.suffix}")
 
 
+def split_number(path: Path) -> tuple[Path, int]:
+    match = re.fullmatch(r"(.+) \(([1-9][0-9]{0,8})\)", path.stem)
+    if match and int(match[2]) >= 2:
+        return path.with_name(match[1] + path.suffix), int(match[2])
+    return path, 1
+
+
+@dataclass(frozen=True)
+class WriteTarget:
+    """A plain path is create-only. An overwrite is tied to the file seen in the dialog."""
+
+    path: Path
+    version: tuple[int, ...] | None = None
+
+    @classmethod
+    def inspect(cls, path: Path) -> WriteTarget:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return cls(path)
+        if not stat.S_ISREG(info.st_mode) or is_link(path):
+            raise Stop("OUTPUT_TYPE", "폴더 또는 연결된 파일은 덮어쓸 수 없습니다.")
+        return cls(path, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+
+    def check(self) -> None:
+        if self.version is not None and self != self.inspect(self.path):
+            raise Stop("CHANGED", "저장 확인 후 대상 파일이 변경됐습니다. 다시 확인하세요.")
+
+
 def output_path(output: Path, relative: Path, *, raw: bool = False, number: int = 1) -> Path:
     """Keep the raw namespace separate even for an input directory named 'raw'."""
     if relative.anchor or ".." in relative.parts or not relative.name:
@@ -106,13 +138,13 @@ def available_output(path: Path, start: int = 1) -> tuple[Path, int]:
     return candidate, number
 
 
-def check_output(path: Path, suffix: str) -> None:
+def check_output(path: Path, suffix: str, *, allow_existing: bool = False) -> None:
     is_reserved = getattr(os.path, "isreserved", lambda _: False)
     if path.suffix.lower() != suffix or ":" in path.name or is_reserved(path):
         raise Stop("OUTPUT_TYPE", f"{suffix} 확장자의 일반 파일명을 지정하세요.")
     if not path.parent.is_dir():
         raise Stop("OUTPUT_DIR", "저장할 폴더가 없습니다. 기존 폴더를 선택하세요.")
-    if path.exists() or path.is_symlink():
+    if not allow_existing and (path.exists() or path.is_symlink()):
         raise FileExistsError
 
 

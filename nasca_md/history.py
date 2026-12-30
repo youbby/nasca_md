@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import sqlite3
 import stat
 from collections.abc import Sequence
@@ -83,11 +82,10 @@ def _legacy(folder: Path, docs: Sequence[Document]):
                 if file.suffix.lower() != ".md" or not _usable(folder, file):
                     continue
                 modified = file.stat().st_mtime_ns
-                stem = file.stem.casefold()
-                candidates = [(stem, 1)]
-                match = re.fullmatch(r"(.+) \(([1-9][0-9]{0,8})\)", stem)
-                if match and int(match[2]) >= 2:
-                    candidates.append((match[1], int(match[2])))
+                candidates = [(file.stem.casefold(), 1)]
+                original, sequence = files.split_number(file)
+                if sequence > 1:
+                    candidates.append((original.stem.casefold(), sequence))
                 for name, number in candidates:
                     matches[name] = max(matches.get(name, (-1, 0)), (modified, number))
         except OSError:
@@ -104,21 +102,37 @@ def _store(folder: Path, entries, *, initial=False) -> None:
     with closing(sqlite3.connect(database, timeout=2)) as db, db:
         db.execute(
             "CREATE TABLE IF NOT EXISTS results (source BLOB PRIMARY KEY, size INTEGER, "
-            "modified INTEGER, number INTEGER, inferred INTEGER, organized INTEGER)"
+            "modified INTEGER, number INTEGER, inferred INTEGER, organized INTEGER, raw_key BLOB, final_key BLOB)"
         )
-        if not _has_organized(db):
-            db.execute("ALTER TABLE results ADD COLUMN organized INTEGER")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(results)")}
+        for name, kind in (("organized", "INTEGER"), ("raw_key", "BLOB"), ("final_key", "BLOB")):
+            if name not in columns:
+                db.execute(f"ALTER TABLE results ADD COLUMN {name} {kind}")
+        db.execute("CREATE INDEX IF NOT EXISTS raw_paths ON results(raw_key)")
+        db.execute("CREATE INDEX IF NOT EXISTS final_paths ON results(final_key)")
+        if not initial:
+            # A verified replacement cannot still represent a different Office document.
+            for source, *_, raw_key, final_key in entries:
+                db.execute("DELETE FROM results WHERE raw_key=? AND source<>?", (raw_key, source))
+                if final_key:
+                    db.execute("DELETE FROM results WHERE final_key=? AND organized IS NULL", (final_key,))
+                    db.execute(
+                        "UPDATE results SET organized=0, final_key=NULL WHERE final_key=? AND source<>?",
+                        (final_key, source),
+                    )
         command = "INSERT OR IGNORE" if initial else "INSERT OR REPLACE"
-        db.executemany(command + " INTO results VALUES (?, ?, ?, ?, ?, ?)", entries)
+        db.executemany(command + " INTO results VALUES (?, ?, ?, ?, ?, ?, ?, ?)", entries)
 
 
-def _has_organized(db):
-    return any(row[1] == "organized" for row in db.execute("PRAGMA table_info(results)"))
-
-
-def _row(folder, doc, number, inferred=False, same=True, organized=None):
+def _row(folder, doc, number, inferred=False, same=True, organized=None, raw=None, target=None):
     # NULL is the pre-LLM layout, 0 is a verified raw file, positive values name a verified final file.
-    return (_key(doc.path.relative_to(folder)), doc.size if same else -1, doc.modified, number, int(inferred), organized)
+    relative = doc.path.relative_to(folder)
+    if inferred:
+        target = files.numbered_path(folder / "output" / relative.with_suffix(".md"), number)
+    return (
+        _key(relative), doc.size if same else -1, doc.modified, number, int(inferred), organized,
+        _key(raw.relative_to(folder)) if raw else None, _key(target.relative_to(folder)) if target else None,
+    )
 
 
 def begin_tracking(folder: Path) -> None:
@@ -131,10 +145,16 @@ def begin_tracking(folder: Path) -> None:
         pass  # remember() will report a write failure without discarding a verified Markdown.
 
 
-def remember(folder: Path, doc: Document, number: int, organized: int = 0) -> bool:
+def remember(
+    folder: Path, doc: Document, number: int, organized: int = 0, *, raw: Path | None = None, target: Path | None = None,
+) -> bool:
     """Called only after the output has passed the read-back check."""
     try:
-        _store(folder, [_row(folder, doc, number, organized=organized)])
+        relative = doc.path.relative_to(folder)
+        raw = raw or files.output_path(folder / "output", relative, raw=True, number=number)
+        if organized and not target:
+            target = files.output_path(folder / "output", relative, number=organized)
+        _store(folder, [_row(folder, doc, number, organized=organized, raw=raw, target=target)])
     except (OSError, sqlite3.Error):
         return False
     return True
@@ -142,6 +162,27 @@ def remember(folder: Path, doc: Document, number: int, organized: int = 0) -> bo
 
 def load_history(folder: Path, docs: Sequence[Document], *, discover: bool = True) -> History:
     database = _database(folder)
+    directories = {}
+
+    def locate(default: Path, key: bytes | None) -> Path | None:
+        """Scan only directories with custom names, once each, without persisting those names."""
+        standard = _key(default.relative_to(folder))
+        if key is None:
+            return None if standard in claimed else default
+        if key == standard:
+            return default
+        directory = default.parent
+        if directory not in directories:
+            directories[directory] = {}
+            try:
+                if not files.crosses_link(folder, directory):
+                    directories[directory] = {
+                        _key(p.relative_to(folder)): p for p in directory.iterdir() if p.suffix.lower() == ".md"
+                    }
+            except OSError:
+                pass
+        return directories[directory].get(key)
+
     try:
         if not database.exists():
             if not discover or not (folder / "output").is_dir():
@@ -151,10 +192,14 @@ def load_history(folder: Path, docs: Sequence[Document], *, discover: bool = Tru
                 return History()
             _store(folder, rows, initial=True)
         with closing(sqlite3.connect(database, timeout=2)) as db:
-            column = "organized" if _has_organized(db) else "NULL"
+            columns = {row[1] for row in db.execute("PRAGMA table_info(results)")}
+            extra = ", ".join(name if name in columns else "NULL" for name in ("organized", "raw_key", "final_key"))
             saved = {key: values for key, *values in db.execute(
-                f"SELECT source, size, modified, number, inferred, {column} FROM results"
+                f"SELECT source, size, modified, number, inferred, {extra} FROM results"
             )}
+        # Older rows did not record destination hashes. Do not reuse their old
+        # path once another document has explicitly taken ownership of it.
+        claimed = {key for values in saved.values() for key in values[-2:] if key}
         view = History(total=len(saved))
         for doc in docs:
             if not doc.path.is_relative_to(folder) or ".." in doc.path.parts:
@@ -163,24 +208,28 @@ def load_history(folder: Path, docs: Sequence[Document], *, discover: bool = Tru
             row = saved.get(_key(relative))
             if row is None:
                 continue
-            size, modified, number, inferred, organized = row
+            size, modified, number, inferred, organized, raw_key, final_key = row
             output = folder / "output"
             raw = None
             if organized is None:
-                target = files.numbered_path(output / relative.with_suffix(".md"), number)
+                default = files.numbered_path(output / relative.with_suffix(".md"), number)
+                target = locate(default, final_key)
             else:
-                raw = files.output_path(output, relative, raw=True, number=number)
-                target = files.output_path(output, relative, number=organized) if organized else raw
-            if not _usable(folder, raw or target):
+                default = files.output_path(output, relative, raw=True, number=number)
+                raw = locate(default, raw_key)
+                target = locate(files.output_path(output, relative, number=organized), final_key) if organized else raw
+                target = target or raw
+            primary = target if organized is None else raw
+            if not primary or not _usable(folder, primary):
                 state = "missing"
             elif (size, modified) != (doc.size, doc.modified):
                 state = "changed"
-            elif raw and (not organized or not _usable(folder, target)):
+            elif raw and (raw == target or not _usable(folder, target)):
                 target, state = raw, "raw"
             else:
                 state = "existing" if inferred else "current"
             view.records[doc] = Previous(
-                target, state, None if inferred else size, None if inferred else modified, raw, number,
+                target or default, state, None if inferred else size, None if inferred else modified, raw, number,
             )
         return view
     except (OSError, sqlite3.Error):

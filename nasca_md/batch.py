@@ -1,9 +1,9 @@
-"""Explicit folder selections, serial Office jobs and non-overwriting outputs."""
+"""Explicit folder selections, serial Office jobs and verified Markdown outputs."""
 
 from __future__ import annotations
 
 import stat
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
@@ -13,7 +13,7 @@ from threading import Event
 from . import files
 from .history import HISTORY_WARNING, Previous, begin_tracking, load_history, remember
 from .local_llm import LocalModel
-from .md_jobs import markdown_digest, organize_saved, save_raw
+from .md_jobs import SavePlan, markdown_digest, organize_saved, save_raw
 from .md_view import read_source
 from .model import FOLDER_FORMATS, Document, Report, Stop
 from .model_location import default_model
@@ -42,7 +42,7 @@ class Outcome:
         return self.report.code == "SKIPPED"
 
     @classmethod
-    def skip(cls, doc: Document, target: Path) -> Outcome:
+    def skip(cls, doc: Document, target: Path | None = None) -> Outcome:
         report = Report("convert", format=doc.path.suffix[1:].lower(), ok=True, code="SKIPPED")
         report.message = "선택한 문서를 다시 열거나 변환하지 않았습니다."
         return cls(doc, report, target)
@@ -106,13 +106,16 @@ class _Pending:
     raw: Path
     number: int
     digest: bytes
+    final: files.WriteTarget | None
 
 
 def _prepare_raw(
     doc: Document, folder: Path, options: Options, previous: Previous | None, progress: Callable[[str], None],
+    plan: SavePlan | None,
 ) -> _Pending | Outcome:
     relative = _input_path(doc, folder)
     output = folder / "output"
+    final = plan.final if plan else None
     if previous and previous.unchanged and doc not in options.reconvert:
         if previous.complete(options.model is not None):
             return Outcome.skip(doc, previous.target)
@@ -128,8 +131,10 @@ def _prepare_raw(
             report.fail(exc)
             return Outcome(doc, report, raw, raw)
         report.succeed("저장된 변환 원문을 다시 확인했습니다.")
-        return _Pending(doc, report, raw, previous.number, digest)
+        return _Pending(doc, report, raw, previous.number, digest, final)
 
+    if plan and not plan.raw:
+        raise Stop("CHANGED", "재사용할 원문의 이력이 변경됐습니다. 목록을 새로고침하세요.")
     raw = files.output_path(output, relative, raw=True)
     files.ensure_parent(output, raw)
     begin_tracking(folder)
@@ -143,15 +148,15 @@ def _prepare_raw(
         return Outcome(doc, result.report)
     progress("원문 저장 중")
     _input_path(doc, folder)
-    report, raw, number = save_raw(result, output, relative)
+    report, raw, number = save_raw(result, output, relative, plan.raw if plan else None)
     if not report.ok:
         return Outcome(doc, report, raw)
-    if not remember(folder, doc, number):
+    if not remember(folder, doc, number, raw=raw):
         report.warn(HISTORY_WARNING)
     report.message = "변환 원문을 output\\raw에 저장하고 확인했습니다."
     if options.model is None:
         return Outcome(doc, report, raw, raw)
-    return _Pending(doc, report, raw, number, markdown_digest(result.markdown))
+    return _Pending(doc, report, raw, number, markdown_digest(result.markdown), final)
 
 
 def _finish(
@@ -162,10 +167,10 @@ def _finish(
     target = files.output_path(output, doc.path.relative_to(folder))
     report, target, final_number = organize_saved(
         job.raw, model, report=job.report, output=output, target=target, number=job.number,
-        progress=progress, recheck=lambda: _input_path(doc, folder), expected_digest=job.digest,
+        progress=progress, recheck=lambda: _input_path(doc, folder), expected_digest=job.digest, choice=job.final,
     )
     if report.ok:
-        if not remember(folder, doc, job.number, final_number):
+        if not remember(folder, doc, job.number, final_number, raw=job.raw, target=target):
             report.warn(HISTORY_WARNING)
     else:
         report.warn("변환 원문은 유지했습니다. 같은 문서를 선택하면 정리를 다시 시도할 수 있습니다.")
@@ -178,6 +183,7 @@ def convert_selected(
     options: Options,
     *,
     stop: Event | None = None,
+    plans: Mapping[Document, SavePlan] | None = None,
     on_progress: Callable[[Document, str], None] | None = None,
     on_step: Callable[[str, int, int], None] | None = None,
 ) -> Iterator[Outcome]:
@@ -208,7 +214,9 @@ def convert_selected(
         if on_step:
             on_step("1단계 원문 변환" if options.model else "원문 변환", index, len(chosen))
         try:
-            item = _prepare_raw(doc, folder, options, prior.records.get(doc), partial(status, doc))
+            item = _prepare_raw(
+                doc, folder, options, prior.records.get(doc), partial(status, doc), plans[doc] if plans else None,
+            )
         except Exception as exc:  # noqa: BLE001 - isolate a failed document and hide native messages
             report = Report("convert")
             report.fail(exc)

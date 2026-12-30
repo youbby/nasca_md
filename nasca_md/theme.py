@@ -54,6 +54,9 @@ def styles(root):
                     lightcolor="#fffad7", darkcolor="#d19c4f")
     style.map("Main.TButton", background=[("disabled", BG), ("pressed", "#ffcb72"), ("active", "#ffe8ad")],
               foreground=[("disabled", MUTED)])
+    style.configure("Choice.TButton", background=PANEL, foreground=BLUE, anchor="w",
+                    padding=(12, 8), font=(FONT, 10, "bold"))
+    style.map("Choice.TButton", background=[("pressed", SELECTION), ("active", "#e7f2f5")])
     style.configure("Toolbutton", padding=(10, 3), relief="raised")
     style.map("Toolbutton", relief=[("selected", "raised"), ("active", "raised")],
               lightcolor=[("selected", "#fffad7")], darkcolor=[("selected", "#d19c4f")])

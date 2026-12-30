@@ -155,6 +155,7 @@ class ViewerTextTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "win32", "Windows Tk desktop")
 class ViewerTabTests(unittest.TestCase):
+    dialog_wait = "nasca_md.save_dialog._NameDialog.wait_window"
     def setUp(self):
         # Each test creates a new Tcl interpreter. Collect the previous test's widgets
         # on their owning thread before starting any file workers.
@@ -398,6 +399,190 @@ class ViewerTabTests(unittest.TestCase):
         self.assertEqual(app.saved_path, self.base / "output/시험.md")
         self.assertEqual(app.saved_path.read_bytes(), ("# " + source).encode())
         self.assertEqual((self.base / "output/raw/시험.md").read_bytes(), source.encode())
+
+    def test_folder_conflict_cancel_skip_rename_and_overwrite(self):
+        panel = self.panel
+        doc = self.base / "보고서.docx"
+        doc.write_bytes(b"source")
+        raw = self.base / "output/raw/보고서.md"
+        raw.parent.mkdir(parents=True)
+        raw.write_bytes(b"first")
+        panel.use_llm.set(False)
+        panel.load_folder(self.base)
+        self.wait_idle()
+        panel.all_btn.invoke()
+        panel.confirm.invoke()
+        read = self.enterContext(patch("nasca_md.batch.analyze", return_value=Result(Report("convert", ok=True), "새 문서")))
+        with patch(self.dialog_wait, side_effect=lambda d: d.cancel()):
+            panel.convert_btn.invoke()
+        self.assertFalse(panel.busy)
+        with patch(self.dialog_wait, side_effect=lambda d: d.skip.invoke()):
+            panel.convert_btn.invoke()
+            self.wait_idle()
+        self.assertEqual(panel.tree.set("0", "stage"), "건너뜀")
+        read.assert_not_called()
+        self.assertEqual(raw.read_bytes(), b"first")
+        panel.confirm.invoke()
+        with patch(self.dialog_wait, side_effect=lambda d: d.rename_button.invoke()) as dialog:
+            panel.convert_btn.invoke()
+            self.wait_idle()
+        dialog.assert_called_once()
+        other = raw.with_name("보고서 (2).md")
+        self.assertEqual(other.read_text("utf-8"), "새 문서")
+        self.assertEqual(panel.history.records[panel.docs[0]].raw, other)
+        panel.confirm.invoke()
+        read.return_value = Result(Report("convert", ok=True), "다음 버전")
+        with patch(self.dialog_wait, side_effect=lambda d: d.overwrite.invoke()) as dialog:
+            panel.convert_btn.invoke()
+            self.wait_idle()
+        dialog.assert_called_once()
+        self.assertEqual(raw.read_bytes(), b"first")
+        self.assertEqual(other.read_text("utf-8"), "다음 버전")
+        self.assertEqual(doc.read_bytes(), b"source")
+        self.assertEqual(set(raw.parent.iterdir()), {raw, other})
+
+    def test_multiple_conflicts_share_decision_and_never_erase_another_pending_output(self):
+        panel = self.panel
+        for name in ("A.docx", "A.pptx", "B.doc", "C.ppt"):
+            (self.base / name).touch()
+        output = self.base / "output/raw"
+        output.mkdir(parents=True)
+        for name in ("A.md", "B.md", "B (2).md"):
+            (output / name).write_bytes(b"preserved")
+        panel.use_llm.set(False)
+        panel.load_folder(self.base)
+        self.wait_idle()
+        panel.all_btn.invoke()
+        panel.confirm.invoke()
+
+        def rename_all(dialog):
+            dialog.apply_all.invoke()
+            dialog.rename_button.invoke()
+
+        def analyze(path, **kwargs):
+            return Result(Report("convert", ok=True), path.name)
+
+        with patch(self.dialog_wait, side_effect=rename_all) as ask, patch("nasca_md.batch.analyze", analyze):
+            panel.convert_btn.invoke()
+            self.wait_idle()
+        ask.assert_called_once()
+        self.assertEqual({p.name: p.read_text("utf-8") for p in output.iterdir()}, {
+            "A.md": "preserved", "A (2).md": "A.docx", "A (3).md": "A.pptx",
+            "B.md": "preserved", "B (2).md": "preserved", "B (3).md": "B.doc", "C.md": "C.ppt",
+        })
+        self.assertEqual(len(panel.history.records), 4)
+
+    def test_overwriting_from_different_source_reassigns_history_and_viewer_link(self):
+        panel = self.panel
+        for name in ("사내.docx", "사내.pptx"):
+            (self.base / name).touch()
+        panel.use_llm.set(False)
+        panel.load_folder(self.base)
+        self.wait_idle()
+        word, slides = panel.docs
+        with patch(self.dialog_wait, side_effect=lambda d: d.overwrite.invoke()) as dialog, \
+             patch("nasca_md.batch.analyze", side_effect=lambda p, **kw: Result(Report("convert", ok=True), p.name)):
+            for doc in (word, slides):
+                panel.select([doc])
+                panel.confirm.invoke()
+                panel.convert_btn.invoke()
+                self.wait_idle()
+        dialog.assert_called_once()
+        self.assertIsNone(panel._target(word))
+        self.assertEqual(panel.tree.set("0", "stage"), "대기")
+        self.assertEqual(panel._target(slides).read_text("utf-8"), slides.path.name)
+        panel.new_btn.invoke()
+        self.assertEqual(panel.selected, {word})
+
+    def test_cancel_later_conflict_discards_all_earlier_overwrite_choices(self):
+        panel = self.panel
+        output = self.base / "output/raw"
+        output.mkdir(parents=True)
+        for name in ("A", "B"):
+            (self.base / f"{name}.docx").touch()
+            (output / f"{name}.md").write_bytes(b"original")
+        panel.use_llm.set(False)
+        panel.load_folder(self.base)
+        self.wait_idle()
+        panel.all_btn.invoke()
+        panel.confirm.invoke()
+        with patch(self.dialog_wait, side_effect=lambda d: d.overwrite.invoke() if d.apply_all else d.cancel()) as ask, \
+             patch("nasca_md.batch.analyze") as read:
+            panel.convert_btn.invoke()
+            self.wait_idle()
+        self.assertEqual(ask.call_count, 2)
+        read.assert_not_called()
+        self.assertTrue(panel.approved.get())
+        self.assertEqual([file.read_bytes() for file in output.iterdir()], [b"original", b"original"])
+
+    def test_pair_custom_name_and_reuse_from_history(self):
+        panel = self.panel
+        (self.base / "기획.pptx").touch()
+        output = self.base / "output"
+        raw = output / "raw"
+        raw.mkdir(parents=True)
+        (output / "기획.md").write_bytes(b"existing")
+        (raw / "기획 (2).md").write_bytes(b"other")
+        panel.load_folder(self.base)
+        self.wait_idle()
+        panel.all_btn.invoke()
+        panel.confirm.invoke()
+        name = "Custom-Secret.v2"
+
+        def rename(dialog):
+            self.assertEqual(dialog.entry.get(), "기획 (3).md")
+            for invalid in ["../other", r"sub\file", "NUL", "test:tag", "", "기획", "기획 (2).md"]:
+                dialog.entry.delete(0, "end")
+                dialog.entry.insert(0, invalid)
+                dialog.rename_button.invoke()
+                self.assertTrue(dialog.error.cget("text"))
+            dialog.entry.delete(0, "end")
+            dialog.entry.insert(0, name)
+            dialog.rename_button.invoke()
+
+        result = Result(Report("convert", ok=True), "계획서\n")
+        read = self.enterContext(patch("nasca_md.batch.analyze", return_value=result))
+        with patch(self.dialog_wait, side_effect=rename), \
+             patch("nasca_md.local_llm.LocalModel.check", side_effect=Stop("LLM_MODEL", "모델 없음")):
+            panel.convert_btn.invoke()
+            self.wait_idle()
+        custom = raw / (name + ".md")
+        self.assertEqual(custom.read_text("utf-8"), result.markdown)
+        self.assertEqual(panel.history.records[panel.docs[0]].raw, custom)
+        panel.reload_btn.invoke()
+        self.wait_idle()
+        panel.new_btn.invoke()
+        panel.confirm.invoke()
+        with patch(self.dialog_wait, side_effect=AssertionError("no conflict on retry")), \
+             patch("nasca_md.local_llm.LocalModel.check"), \
+             patch("nasca_md.local_llm.LocalModel.classify", return_value={"1": "제목"}):
+            panel.convert_btn.invoke()
+            self.wait_idle()
+        read.assert_called_once()
+        self.assertEqual(panel.history.records[panel.docs[0]].target, output / custom.name)
+        self.assertEqual((output / custom.name).read_text("utf-8"), "# 계획서\n")
+        self.assertEqual((output / "기획.md").read_bytes(), b"existing")
+        self.assertEqual((raw / "기획 (2).md").read_bytes(), b"other")
+        self.assertNotIn(name.encode().lower(), next((self.base / "history").glob("*.sqlite3")).read_bytes().lower())
+
+    def test_direct_save_overwrite_and_cancel(self):
+        app = self.app
+        doc = self.base / "test.docx"
+        doc.touch()
+        app.select(doc)
+        app.confirm.invoke()
+        app.result = Result(Report("preview", ok=True), "new")
+        app.refresh()
+        output = self.base / "test.md"
+        output.write_bytes(b"old")
+        with patch("nasca_md.gui.filedialog.asksaveasfilename", return_value=str(output)):
+            with patch(self.dialog_wait, side_effect=lambda d: d.cancel()):
+                app.save_btn.invoke()
+            self.assertEqual(output.read_bytes(), b"old")
+            with patch(self.dialog_wait, side_effect=lambda d: d.overwrite.invoke()):
+                app.save_btn.invoke()
+        self.assertEqual(output.read_bytes(), b"new")
+        self.assertEqual(app.saved_path, output)
 
     def test_cancel_viewer_llm_while_classifying(self):
         view = self.viewer

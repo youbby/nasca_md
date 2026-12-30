@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nasca_md.__main__ import main
-from nasca_md.files import available_output, matches_utf8, write_new
+from nasca_md.files import WriteTarget, available_output, matches_utf8, write_new
 from nasca_md.markdown import MAX_COLUMNS, Builder, clean, escape
 from nasca_md.model import Report, Result, Stop
 from nasca_md.service import analyze, report_json, save_markdown, save_report
@@ -211,6 +211,42 @@ class OperationTests(unittest.TestCase):
         for suffix in ("앞\r\n", "끝\r", "끝\r\n "):
             with self.subTest(suffix=suffix):
                 self.assertFalse(matches_utf8(path, prefix + suffix))
+
+    def test_explicit_overwrite_verifies_before_replace_and_rejects_late_changes(self):
+        result = Result(Report("preview", ok=True), "# 새 문서\n")
+        path = self.root / "결과.md"
+        path.write_bytes(b"old")
+        approved = WriteTarget.inspect(path)
+        with patch("nasca_md.service.matches_utf8", return_value=False):
+            self.assertEqual(save_markdown(result, approved).code, "MISMATCH")
+        self.assertEqual(path.read_bytes(), b"old")
+        with patch.object(Path, "replace", side_effect=PermissionError):
+            self.assertEqual(save_markdown(result, approved).code, "ACCESS_DENIED")
+        self.assertEqual(path.read_bytes(), b"old")
+
+        def edit_during_readback(staged, text):
+            self.assertEqual(staged.parent, path.parent)
+            self.assertNotEqual(staged, path)
+            path.write_bytes(b"other writer")
+            return matches_utf8(staged, text)
+
+        with patch("nasca_md.service.matches_utf8", side_effect=edit_during_readback):
+            self.assertEqual(save_markdown(result, approved).code, "CHANGED")
+        self.assertEqual(path.read_bytes(), b"other writer")
+        self.assertTrue(save_markdown(result, WriteTarget.inspect(path)).ok)
+        self.assertEqual(path.read_bytes(), result.markdown.encode())
+        self.assertEqual(list(self.root.glob("*.md")), [path])
+        self.assertEqual(save_markdown(result, approved).code, "CHANGED")
+
+    def test_no_overwrite_authority_for_new_names_or_non_markdown_files(self):
+        result = Result(Report("preview", ok=True), "new")
+        path = self.root / "결과.md"
+        choice = WriteTarget.inspect(path)
+        path.write_bytes(b"race")
+        self.assertEqual(save_markdown(result, choice).code, "EXISTS")
+        self.assertEqual(path.read_bytes(), b"race")
+        self.assertEqual(save_markdown(result, WriteTarget.inspect(self.source)).code, "OUTPUT_TYPE")
+        self.assertEqual(self.source.read_bytes(), b"")
 
     def test_available_output_preserves_dots_and_only_suggests_a_name(self):
         for extension in (".md", ".html"):

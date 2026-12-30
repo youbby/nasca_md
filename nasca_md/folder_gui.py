@@ -10,12 +10,14 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
+from . import files
 from .batch import Options, Outcome, convert_selected, scan_folder
 from .diagnostics import summary
 from .history import HISTORY_WARNING, History, clear_history, load_history
 from .local_llm import probe_model
 from .model import Document, Stop
 from .model_location import installed_models, select_model
+from .save_dialog import BatchChoices, choose_outputs
 from .theme import BLUE, ERROR, SELECTION, TAB, GridTree, icon, status_bar
 
 IDLE = "하위 폴더를 포함해 DOC · DOCX · PPT · PPTX 파일을 찾습니다."
@@ -327,6 +329,21 @@ class FolderPanel(ttk.Frame):
         previous = self.history.records.get(doc)
         return bool(previous and previous.complete(self.use_llm.get()))
 
+    def update_history(self, history, processed):
+        """Drop stale viewer links when an overwrite reassigned an older result."""
+        old, self.history = self.history, history
+        if history.warning:
+            return
+        for doc, prior in old.records.items():
+            current = history.records.get(doc)
+            if doc in processed or current == prior:
+                continue
+            if (item := self.outcomes.get(doc)) and item.skipped:
+                item.target = current.target if current and current.unchanged else None
+            else:
+                self.outcomes.pop(doc, None)
+            self._paint(doc)
+
     def forget_selected(self):
         self._forget([doc for doc in self.selected if doc in self.history.records])
 
@@ -366,7 +383,7 @@ class FolderPanel(ttk.Frame):
         elif doc in self.outcomes:
             item = self.outcomes[doc]
             if item.skipped:
-                stage, detail = "건너뜀", item.target.name
+                stage, detail = "건너뜀", item.target.name if item.target else ""
             elif item.report.ok:
                 tag, stage, detail = "ok", "정리 완료" if item.raw != item.target else "원문 저장", item.target.name
                 if item.report.counts.get("layout_fallback"):
@@ -438,7 +455,7 @@ class FolderPanel(ttk.Frame):
         elif ppt and not self.languages:
             note = "PPT는 도형 좌표로 좌우 배치를 읽습니다. OCR 보조는 Windows OCR과 winrt가 필요합니다."
         else:
-            note = "PPT는 좌우 배치를 자동 판별합니다. 기존 파일은 유지하고 새 파일명에 번호를 붙입니다."
+            note = "PPT는 좌우 배치를 자동 판별합니다. 같은 이름의 MD가 있으면 저장 방법을 선택합니다."
         self.hint = note
         self.note.configure(text=note, width=20)
 
@@ -502,37 +519,57 @@ class FolderPanel(ttk.Frame):
         if history.warning:
             self.status.set(history.warning)
 
+    def _plan_outputs(self, chosen):
+        """Collect all decisions before starting Office, including collisions within this selection."""
+        output = self.folder / "output"
+        organize = self.use_llm.get()
+        reuse = {
+            doc: prior.raw for doc in chosen
+            if organize and (prior := self.history.records.get(doc)) and prior.state == "raw"
+        }
+        batch = BatchChoices(set(reuse.values()), len(chosen))
+        plans, declined = {}, []
+        for doc in chosen:
+            batch.remaining -= 1
+            relative = doc.path.relative_to(self.folder)
+            prior = self.history.records.get(doc)
+            raw = files.output_path(output, relative, raw=True)
+            final = files.output_path(output, relative)
+            note = ""
+            if prior and prior.state != "missing":
+                raw = prior.raw or raw.with_name(prior.target.name)
+                final = final.with_name(prior.target.name)
+                if prior.complete(organize):
+                    note = (
+                        "파일명과 수정 시각으로 기존 결과를 추정했습니다." if prior.state == "existing"
+                        else "변환 이력이 있고 원본의 크기와 수정 시각이 같습니다."
+                    )
+            plan = choose_outputs(
+                self, doc.path, raw=None if doc in reuse else raw, final=final if organize else None,
+                batch=batch, history=note,
+            )
+            if plan is None:
+                return None
+            if not plan.paths:
+                declined.append(Outcome.skip(doc, prior.target if prior and prior.unchanged else None))
+                continue
+            plans[doc] = plan
+            batch.reserved.update(plan.paths)
+        return plans, declined
+
     def start(self):
         if self.busy or not self.approved.get() or not self.selected or not self.folder:
             return
         chosen = [doc for doc in self.docs if doc in self.selected]
-        duplicates = frozenset(doc for doc in chosen if self._unchanged(doc))
-        reconvert = frozenset()
-        declined = []
-        if duplicates:
-            inferred = sum(self.history.records[d].state == "existing" for d in duplicates)
-            note = f"\n이 중 {inferred}개는 파일명과 수정 시각으로 추정했습니다." if inferred else ""
-            answer = messagebox.askyesnocancel(
-                "기존 결과 확인",
-                f"기존 결과가 있는 {len(duplicates)}개도 다시 변환할까요?{note}\n\n"
-                "예    기존 결과를 유지하고 번호를 붙여 새로 저장합니다.\n"
-                "아니요    기존 결과가 있는 문서를 건너뜁니다.\n"
-                "취소    전체 작업을 취소합니다.",
-                parent=self, default=messagebox.NO,
-            )
-            if answer is None:
-                return
-            if answer:
-                reconvert = duplicates
-            else:
-                # Remove declined files before starting the worker. A concurrent
-                # history reset must not turn "No" into a fresh conversion.
-                declined = [Outcome.skip(d, self.history.records[d].target) for d in chosen if d in duplicates]
+        decisions = self._plan_outputs(chosen)
+        if decisions is None:
+            return
+        plans, declined = decisions
         self.done, self.total = 0, len(chosen)
         self.bar.configure(maximum=self.total, value=0)
         options = Options(
             approved=True, layout_ocr=self.use_ocr.get(), language=self.language,
-            timeout=600 if self.use_ocr.get() else 300, reconvert=reconvert,
+            timeout=600 if self.use_ocr.get() else 300, reconvert=frozenset(d for d in plans if plans[d].raw),
             model=self.model.get() if self.use_llm.get() else None,
         )
         self.stop.clear()
@@ -547,9 +584,8 @@ class FolderPanel(ttk.Frame):
             results = list(declined)
             for item in declined:
                 self.events.put(("result", item))
-            pending = [d for d in chosen if d not in duplicates or d in reconvert]
             for item in convert_selected(
-                self.folder, pending, options, stop=self.stop,
+                self.folder, list(plans), options, stop=self.stop, plans=plans,
                 on_progress=lambda doc, status: self.events.put(("progress", doc, status)),
                 on_step=lambda phase, n, total: self.events.put(("step", phase, n, total)),
             ):
@@ -621,7 +657,8 @@ class FolderPanel(ttk.Frame):
                 self.done += 1
                 self._paint(item.document)
             elif kind == "summary":
-                results, self.history = data
+                results, history = data
+                self.update_history(history, {r.document for r in results if not r.skipped})
                 self.bar.configure(maximum=self.total, value=self.done)
                 skipped = sum(r.skipped for r in results)
                 failed = sum(not r.report.ok for r in results)
