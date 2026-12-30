@@ -8,7 +8,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from nasca_md.batch import Options, convert_selected, scan_folder
-from nasca_md.model import Report, Result, Stop
+from nasca_md.model import OpenDocument, Report, Result, Stop
 from nasca_md.service import analyze
 
 
@@ -46,6 +46,22 @@ class FolderTests(unittest.TestCase):
         with patch.object(Path, "open", side_effect=AssertionError("read file contents")):
             files = scan_folder(self.root)
         self.assertCountEqual([item.path.relative_to(self.root).as_posix() for item in files], valid)
+
+    def test_open_sources_require_no_local_input_or_history_and_keep_distinct_namesakes(self):
+        word = OpenDocument("회의.docx", "first", False, False)
+        other = OpenDocument("회의.docx", "second", True, True)
+        ppt = OpenDocument("자료.pptx", "third", True, True)
+        with (
+            patch("nasca_md.batch._input_path", side_effect=AssertionError("local file")),
+            patch("nasca_md.batch.load_history", side_effect=AssertionError("local history")),
+            patch("nasca_md.batch.analyze", side_effect=success) as read,
+        ):
+            options = Options(approved=True, layout_ocr=True, model=None)
+            results = list(convert_selected(self.root, [word, ppt, other, word], options))
+        self.assertEqual([c.args[0] for c in read.call_args_list], [word, ppt, other])
+        self.assertEqual([c.kwargs["layout_output"] for c in read.call_args_list], [None, self.output, None])
+        self.assertEqual([r.raw.name for r in results], ["회의.md", "자료.md", "회의 (2).md"])
+        self.assertFalse((self.root / "local").exists())
 
     def test_skip_unreadable_subdirectory_and_stop_search(self):
         self.make("가능.docx")

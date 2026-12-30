@@ -5,8 +5,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nasca_md.batch import Options, convert_selected, scan_folder
+from nasca_md.files import WriteTarget
 from nasca_md.history import HISTORY_WARNING, clear_history, load_history
-from nasca_md.model import Report, Result
+from nasca_md.md_jobs import SavePlan
+from nasca_md.model import OpenDocument, Report, Result
 
 
 def converted(*args, **kwargs):
@@ -80,6 +82,27 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(load_history(self.root, docs).records[docs[0]].state, "missing")
         self.assertFalse(self.run_batch(docs)[0].skipped)
         self.assertEqual(self.read.call_count, 4)
+
+    def test_open_source_can_replace_an_output_without_claiming_the_old_local_input(self):
+        self.file("검토.docx")
+        self.file("보존.docx")
+        docs = scan_folder(self.root)
+        self.run_batch(docs)
+        source = OpenDocument("검토.pptx", "session", True, True)
+        raw = self.root / "output/raw/검토.md"
+        plans = {source: SavePlan(raw=WriteTarget.inspect(raw))}
+        options = Options(approved=True, model=None)
+        result, = convert_selected(self.root, [source], options, plans=plans)
+        self.assertTrue(result.report.ok)
+        history = load_history(self.root, docs)
+        self.assertEqual([d.path.name for d in history.records], ["보존.docx"])
+        self.assertEqual(history.total, 1)
+
+    def test_current_raw_and_final_pair_is_not_a_legacy_conversion_of_a_namesake(self):
+        self.file("검토.docx")
+        self.file("output/raw/검토.md")
+        self.file("output/검토.md")
+        self.assertFalse(load_history(self.root, scan_folder(self.root)).records)
 
     def test_clear_selected_and_folder_preserve_files_and_other_folders(self):
         self.file("A/same.docx")

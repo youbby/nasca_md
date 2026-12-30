@@ -48,6 +48,37 @@ class Document:
     modified: int
     identity: int
 
+    def relative_to(self, folder: Path) -> Path:
+        return self.path.relative_to(folder)
+
+
+@dataclass(frozen=True)
+class OpenDocument:
+    """An Office window reference. Never retain the source URL or local path."""
+
+    name: str
+    key: str = field(repr=False)
+    read_only: bool
+    saved: bool
+
+    def __post_init__(self):
+        if (
+            self.path.suffix.lower() not in FOLDER_FORMATS or self.name.startswith("~$")
+            or any(c in '/\\:*?"<>|' or ord(c) < 32 for c in self.name)
+        ):
+            raise ValueError("지원하지 않는 열린 문서입니다.")
+
+    @property
+    def path(self) -> Path:
+        """Relative name for display and output planning only."""
+        return Path(self.name)
+
+    def relative_to(self, folder: Path) -> Path:
+        return self.path
+
+
+Source = Document | OpenDocument
+
 
 class Stop(Exception):
     """Only constant, public messages belong here."""

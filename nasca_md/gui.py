@@ -16,6 +16,7 @@ from .history import HISTORY_WARNING, load_history, remember
 from .local_llm import LocalModel
 from .md_jobs import destination, markdown_digest, organize_saved, save_single
 from .model import IMAGES, OFFICE, Report, Result, Stop
+from .open_gui import OpenPanel
 from .save_dialog import choose_outputs
 from .service import ROOT, analyze, save_markdown, save_report
 from .theme import (
@@ -58,15 +59,24 @@ class App:
         root.configure(bg=BG)
         styles(root)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.icons = {kind: icon(root, kind) for kind in ("folder", "inspect", "md")}
+        self.icons = {kind: icon(root, kind) for kind in ("folder", "inspect", "windows", "md")}
         self.modes = ttk.Notebook(root)
         self.modes.pack(fill="both", expand=True)
-        self.folder_panel = FolderPanel(self.modes, self.info, self._folder_busy, self.open_result)
-        frame = ttk.Frame(self.modes)
+        self.folder_panel = FolderPanel(
+            self.modes, self.info, lambda busy: self._batch_busy(self.folder_panel, busy), self.open_result,
+        )
+        self.open_panel = OpenPanel(
+            self.modes, self.info, lambda busy: self._batch_busy(self.open_panel, busy), self.open_result,
+            model=self.folder_panel.model,
+        )
+        self.folder_panel.model.trace_add("write", self._model_changed)
+        self.single = frame = ttk.Frame(self.modes)
         self.viewer = MarkdownViewer(self.modes, ROOT / "output", FONT, self.organize_document)
+        self.open_panel.bind("<<OutputChanged>>", lambda _: self.viewer.attach(self.open_panel.folder / "output"))
         for page, title, glyph in (
             (self.folder_panel, "폴더 변환", "folder"),
             (frame, "개별 파일 점검", "inspect"),
+            (self.open_panel, "열린 문서", "windows"),
             (self.viewer, "MD 뷰어", "md"),
         ):
             self.modes.add(page, text=title, image=self.icons[glyph], compound="left")
@@ -141,9 +151,10 @@ class App:
             return sub
 
         files = submenu("파일(F)")
-        files.add_command(label="입력 폴더 선택…", command=lambda: self._open(0))
-        files.add_command(label="개별 파일 선택…", command=lambda: self._open(1))
-        files.add_command(label="MD 파일 열기…", accelerator="Ctrl+O", command=lambda: self._open(2))
+        files.add_command(label="입력 폴더 선택…", command=lambda: self._open(self.folder_panel))
+        files.add_command(label="개별 파일 선택…", command=lambda: self._open(self.single))
+        files.add_command(label="열린 문서 조회", command=lambda: self._open(self.open_panel))
+        files.add_command(label="MD 파일 열기…", accelerator="Ctrl+O", command=lambda: self._open(self.viewer))
         files.add_separator()
         files.add_command(label="HTML 저장…", accelerator="Ctrl+Shift+S", command=self._save_html)
         files.add_command(label="문서 닫기", accelerator="Ctrl+W", command=lambda: self.viewer.close_btn.invoke())
@@ -157,8 +168,8 @@ class App:
 
         files.configure(postcommand=file_actions)
         view = submenu("보기(V)")
-        for index in range(3):
-            view.add_command(label=self.modes.tab(index, "text"), command=lambda i=index: self._switch(i))
+        for tab in self.modes.tabs():
+            view.add_command(label=self.modes.tab(tab, "text"), command=lambda page=tab: self._switch(page))
         view.add_separator()
         view.add_command(label="내비게이션", command=lambda: self._in_viewer(self.viewer.toggle_navigation))
         view.add_command(label="새로고침", accelerator="F5", command=self._refresh_list)
@@ -167,7 +178,7 @@ class App:
         find.add_command(label="다음 찾기", accelerator="F3", command=lambda: self._in_viewer(self.viewer.find))
         find.add_command(label="이전 찾기", accelerator="Shift+F3", command=lambda: self._in_viewer(self.viewer.find, True))
         menu.add_command(label="환경 정보", command=self.environment)
-        self.root.bind("<Control-o>", lambda _: self._open(2))
+        self.root.bind("<Control-o>", lambda _: self._open(self.viewer))
         self.root.bind("<Control-Shift-S>", lambda _: self._save_html())
         self.root.bind("<Control-w>", lambda _: self.viewer.close_btn.invoke() if self._viewing() else None)
         self.root.bind("<Control-f>", lambda _: self.viewer.focus_search() if self._viewing() else None)
@@ -175,19 +186,23 @@ class App:
         self.root.bind("<Shift-F3>", lambda _: self.viewer.find(True) if self._viewing() else None)
         self.root.bind("<F5>", lambda _: self._refresh_list())
 
-    def _switch(self, index: int) -> bool:
-        if self.modes.tab(index, "state") == "disabled":
+    def _switch(self, page) -> bool:
+        if self.modes.tab(page, "state") == "disabled":
             return False
-        self.modes.select(index)
+        self.modes.select(page)
         return True
 
     def _in_viewer(self, action, *args):
-        if self._switch(2):
+        if self._switch(self.viewer):
             action(*args)
 
-    def _open(self, index: int):
-        if self._switch(index):
-            (self.folder_panel.browse_btn, self.choose_btn, self.viewer.open_btn)[index].invoke()
+    def _open(self, page):
+        if self._switch(page):
+            buttons = {
+                self.folder_panel: self.folder_panel.browse_btn, self.single: self.choose_btn,
+                self.open_panel: self.open_panel.reload_btn, self.viewer: self.viewer.open_btn,
+            }
+            buttons[page].invoke()
 
     def _save_html(self):
         if self._viewing():
@@ -196,14 +211,34 @@ class App:
     def _refresh_list(self):
         if self._viewing():
             self.viewer.refresh_btn.invoke()
-        elif self.modes.index("current") == 0:
+        elif self.modes.select() == str(self.open_panel):
+            self.open_panel.reload_btn.invoke()
+        elif self.modes.select() == str(self.folder_panel):
             self.folder_panel.reload_btn.invoke()
 
-    def _folder_busy(self, busy: bool) -> None:
-        self.modes.tab(1, state="disabled" if busy else "normal")
-        self.modes.tab(self.viewer, state="disabled" if busy else "normal")
-        if not busy and self.folder_panel.folder:
-            self.viewer.attach(self.folder_panel.folder / "output")
+    def _model_changed(self, *_):
+        name = self.folder_panel.model.get()
+        for panel in (self.folder_panel, self.open_panel):
+            if name and name not in panel.models.cget("values"):
+                panel.models.configure(values=[name])
+            panel._reset_approval()
+
+    def _lock_tabs(self, active, busy):
+        for page in self.modes.tabs():
+            if page != str(active):
+                self.modes.tab(page, state="disabled" if busy else "normal")
+
+    def _batch_busy(self, panel, busy: bool) -> None:
+        self._lock_tabs(panel, busy)
+        if busy:
+            return
+        other = self.open_panel if panel is self.folder_panel else self.folder_panel
+        if panel.written and panel.folder == other.folder:
+            other.discard_replaced(panel.written)
+        if panel.folder and (panel is self.folder_panel or panel.written):
+            self.viewer.attach(panel.folder / "output")
+        if self.viewer.path in panel.written:
+            self.viewer.close_document()
 
     def _viewing(self):
         return self.modes.select() == str(self.viewer)
@@ -211,9 +246,16 @@ class App:
     def _change_mode(self, _event):
         if self._viewing():
             self.viewer.refresh()
+        elif self.modes.select() == str(self.open_panel) and not self.open_panel.loaded:
+            self.open_panel.reload()
 
     def open_result(self, path: Path | None, linked: bool = True):
-        if path and not self.busy and not self.folder_panel.busy:
+        if path and not self.busy and not self.folder_panel.busy and not self.open_panel.busy:
+            if linked:
+                for panel in (self.open_panel, self.folder_panel):
+                    if panel.folder and path.is_relative_to(panel.folder / "output"):
+                        self.viewer.attach(panel.folder / "output")
+                        break
             self.modes.select(self.viewer)
             self.viewer.open_file(path, linked=linked)
 
@@ -223,7 +265,7 @@ class App:
             self.organizing.set()
             viewer.status.set("정리를 중지하고 있습니다. 변환 원문은 유지됩니다.")
             return
-        if not viewer.path or not viewer.source or self.busy or panel.busy:
+        if not viewer.path or not viewer.source or self.busy or panel.busy or self.open_panel.busy:
             return
         if not panel.model.get() and not panel.choose_model():
             return
@@ -251,8 +293,7 @@ class App:
         if not plan:
             return
         stop = self.organizing = threading.Event()
-        for index in (0, 1):
-            self.modes.tab(index, state="disabled")
+        self._lock_tabs(viewer, True)
         controls = (viewer.tree, viewer.close_btn, viewer.open_btn, viewer.refresh_btn)
         for widget in controls:
             widget.state(["disabled"])
@@ -274,8 +315,7 @@ class App:
 
         def finish(data, error):
             self.organizing = None
-            for index in (0, 1):
-                self.modes.tab(index, state="normal")
+            self._lock_tabs(viewer, False)
             for widget in controls:
                 widget.state(["!disabled"])
             viewer.organize_btn.configure(text="로컬 LLM 정리")
@@ -383,8 +423,7 @@ class App:
         self.refresh()
 
     def refresh(self) -> None:
-        self.modes.tab(0, state="disabled" if self.busy else "normal")
-        self.modes.tab(self.viewer, state="disabled" if self.busy else "normal")
+        self._lock_tabs(self.single, self.busy)
         ready = self.path is not None and not self.busy
         allowed = ready and self.approved.get()
         for control, enabled in (
@@ -550,9 +589,10 @@ class App:
             self.organize_document()
         elif self.saving is not None:
             self.save_pair()
-        elif self.folder_panel.busy:
-            self.folder_panel.request_stop()
-            self.folder_panel.status.set("현재 작업이 끝난 후 창을 닫을 수 있습니다.")
+        elif self.folder_panel.busy or self.open_panel.busy:
+            panel = self.open_panel if self.open_panel.busy else self.folder_panel
+            panel.request_stop()
+            panel.status.set("현재 작업이 끝난 후 창을 닫을 수 있습니다.")
         elif self.busy:
             self.status.set("Office를 정리한 뒤 종료할 수 있습니다. 최대 대기 시간은 120초입니다.")
         else:

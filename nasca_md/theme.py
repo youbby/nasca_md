@@ -97,6 +97,12 @@ def icon(parent, kind):
         box("#ad7723", 1, 5, 15, 14)
         box("#f6ca5c", 2, 6, 14, 13)
         box("#fff1bb", 2, 6, 14, 8)
+    elif kind == "windows":
+        for x, y, ink in ((1, 1, "#b45526"), (4, 5, "#3368ac")):
+            box(ink, x, y, x + 11, y + 10)
+            box(PANEL, x + 1, y + 3, x + 10, y + 9)
+        box("#88abdf", 6, 9, 13, 10)
+        box("#88abdf", 6, 11, 11, 12)
     else:
         ink = {"md": "#5c72a8", "inspect": "#38875d", "html": "#a3491a"}[kind]
         box(ink, 2, 1, 14, 15)

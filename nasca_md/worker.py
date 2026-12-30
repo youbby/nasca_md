@@ -8,13 +8,15 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .markdown import Builder
-from .model import IMAGES, OFFICE, Report, Result, Stop
+from .model import IMAGES, OFFICE, OpenDocument, Report, Result, Stop
 
 
-def process(path: Path, mode: str, approved: bool, formulas: bool, language: str, layout_dir=None) -> Result:
+def process(
+    path: Path | OpenDocument, mode: str, approved: bool, formulas: bool, language: str, layout_dir=None,
+) -> Result:
     report = Report(mode)
     try:
-        ext = path.suffix.lower()
+        ext = (path.path if isinstance(path, OpenDocument) else path).suffix.lower()
         if ext not in OFFICE and ext not in IMAGES:
             raise Stop("UNSUPPORTED", "DOC, DOCX, PPT, PPTX, XLSX, PNG, JPG, JPEG만 지원합니다.")
         report.format = ext[1:]
@@ -27,13 +29,18 @@ def process(path: Path, mode: str, approved: bool, formulas: bool, language: str
             raise Stop("INVALID_FORMULAS", "수식 포함은 XLSX 미리보기 또는 변환에서만 지원합니다.")
         if layout_dir is not None and (mode != "convert" or ext not in {".ppt", ".pptx"}):
             raise Stop("INVALID_LAYOUT", "슬라이드 배치 OCR은 승인된 PPT, PPTX 변환에만 사용할 수 있습니다.")
-        if not path.is_file() or path.name.startswith("~$") or ":" in path.name:
-            raise Stop("INPUT", "원본 파일을 찾을 수 없거나 사용할 수 없는 파일입니다.")
-        if path.resolve(strict=True).suffix.lower() != ext:
-            raise Stop("INPUT", "바로가기 대신 원본 파일을 선택하세요.")
+        if isinstance(path, Path):
+            if not path.is_file() or path.name.startswith("~$") or ":" in path.name:
+                raise Stop("INPUT", "원본 파일을 찾을 수 없거나 사용할 수 없는 파일입니다.")
+            if path.resolve(strict=True).suffix.lower() != ext:
+                raise Stop("INPUT", "바로가기 대신 원본 파일을 선택하세요.")
         report.advance("start")
         out = Builder(report, retain=mode != "probe")
-        if ext in OFFICE:
+        if isinstance(path, OpenDocument):
+            from .open_office import read_open_document
+
+            read_open_document(path, out, layout_dir=Path(layout_dir) if layout_dir else None, language=language)
+        elif ext in OFFICE:
             from .office import read_office
 
             if layout_dir is None:
@@ -62,9 +69,21 @@ def main() -> None:
     if not sys.stdin or not sys.stdout or sys.stdin.isatty() or sys.stdout.isatty():
         raise SystemExit("내부 작업 모듈입니다. run.py를 실행하세요.")
     request = json.loads(sys.stdin.buffer.read())
-    request["path"] = Path(request["path"])
-    result = process(**request)
-    sys.stdout.buffer.write(json.dumps(asdict(result), ensure_ascii=False).encode("utf-8"))
+    if request["mode"] == "list_open":
+        from .open_office import list_open_documents
+
+        try:
+            docs, warnings = list_open_documents()
+        except ImportError:
+            docs, warnings = [], ["현재 Python에서 requirements.txt의 pywin32를 불러올 수 없습니다."]
+        except Exception:  # noqa: BLE001 - Office errors can contain private document locations
+            docs, warnings = [], ["Office에 연결하지 못했습니다. Office와 Python 환경을 확인하세요."]
+        result = {"documents": [asdict(doc) for doc in docs], "warnings": warnings}
+    else:
+        path = request["path"]
+        request["path"] = OpenDocument(**path) if isinstance(path, dict) else Path(path)
+        result = asdict(process(**request))
+    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
 
 
 if __name__ == "__main__":

@@ -7,11 +7,12 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
 from .files import WriteTarget, check_output, matches_utf8, write_new
-from .model import Report, Result, Stop
+from .model import OpenDocument, Report, Result, Stop
 
 ROOT = Path(__file__).resolve().parents[1]
 TIMEOUT = 120
@@ -38,8 +39,34 @@ def _layout_workspace(output: Path | None):
             raise Stop("OCR_CLEANUP", "임시 OCR 폴더를 삭제할 수 없습니다. 저장 위치를 확인하세요.") from None
 
 
+def _request_worker(request: dict, timeout: int) -> dict:
+    # Pass paths and document text through pipes, never process arguments.
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "run.py"), "--worker"],
+        cwd=ROOT,
+        check=False,
+        input=json.dumps(request).encode("utf-8"),
+        capture_output=True,
+        timeout=timeout,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if proc.returncode:
+        raise Stop("WORKER", "작업 프로세스가 종료되었습니다. Python 및 Office 환경을 확인하세요.")
+    return json.loads(proc.stdout)
+
+
+def list_open_documents(timeout: int = 20) -> tuple[list[OpenDocument], list[str]]:
+    try:
+        payload = _request_worker({"mode": "list_open"}, timeout)
+        return [OpenDocument(**doc) for doc in payload["documents"]], payload["warnings"]
+    except subprocess.TimeoutExpired:
+        raise Stop("TIMEOUT", "Office 응답이 지연됩니다. 알림 창을 확인한 뒤 새로고침하세요.") from None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        raise Stop("WORKER", "열린 문서를 확인하지 못했습니다. Python과 Office 환경을 확인하세요.") from None
+
+
 def analyze(
-    path: Path,
+    path: Path | OpenDocument,
     *,
     mode: str = "probe",
     approved: bool = False,
@@ -49,33 +76,22 @@ def analyze(
     layout_output: Path | None = None,
 ) -> Result:
     request = {
-        "path": str(path.absolute()),
+        "path": asdict(path) if isinstance(path, OpenDocument) else str(path.absolute()),
         "mode": mode,
         "approved": approved,
         "formulas": formulas,
         "language": language,
     }
-    # Pass paths and document text through pipes, never process arguments.
     report = Report(mode, stage="start")
     try:
+        suffix = (path.path if isinstance(path, OpenDocument) else path).suffix.lower()
         if layout_output is not None and (
-            mode != "convert" or not approved or path.suffix.lower() not in {".ppt", ".pptx"}
+            mode != "convert" or not approved or suffix not in {".ppt", ".pptx"}
         ):
             raise Stop("INVALID_LAYOUT", "슬라이드 배치 OCR은 승인된 PPT, PPTX 변환에만 사용할 수 있습니다.")
         with _layout_workspace(layout_output) as (tmp, scratch_error):
             request["layout_dir"] = tmp
-            proc = subprocess.run(
-                [sys.executable, str(ROOT / "run.py"), "--worker"],
-                cwd=ROOT,
-                check=False,
-                input=json.dumps(request).encode("utf-8"),
-                capture_output=True,
-                timeout=timeout,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        if proc.returncode:
-            raise Stop("WORKER", "작업 프로세스가 종료되었습니다. Python 및 Office 환경을 확인하세요.")
-        payload = json.loads(proc.stdout)
+            payload = _request_worker(request, timeout)
         result = Result(Report(**payload["report"]), payload["markdown"], payload["plain"])
         if scratch_error is not None:
             result.report.skip_layout_ocr("임시 폴더 준비", scratch_error)

@@ -48,12 +48,12 @@ def _open(collection, engine: str, path: Path):
     return collection.Open(str(path), -1, 0, 0)
 
 
-def _check_document(doc, app, report: Report) -> None:
+def _check_document(doc, app, report: Report, *, user_opened: bool = False) -> None:
     if app.ProtectedViewWindows.Count or doc is None:
         raise Stop(
             "PROTECTED_VIEW", "문서를 일반 읽기 전용으로 열 수 없습니다. 보호된 보기는 해제하지 않습니다."
         )
-    if not doc.ReadOnly:
+    if not user_opened and not doc.ReadOnly:
         raise Stop("NOT_READ_ONLY", "읽기 전용 상태가 아니므로 중단했습니다.")
 
     # This optional Office IRM provider is distinct from NASCA. Some installations
@@ -73,6 +73,22 @@ def _check_document(doc, app, report: Report) -> None:
             report.office_irm = "restricted"
             raise Stop("IRM_RESTRICTED", "Office 권한 제한이 설정된 문서는 처리하지 않습니다.")
         report.office_irm = "not_enabled"
+
+
+def _read_content(doc, builder: Builder, engine: str, formulas=False, layout_dir=None, language="ko"):
+    report = builder.report
+    report.advance("read")
+    if engine == "Word":
+        read_word(doc, builder)
+    elif engine == "Excel":
+        read_excel(doc, builder, formulas)
+    else:
+        read_powerpoint(doc, builder, layout_dir, language)
+    if not report.counts.get("characters"):
+        raise Stop(
+            "NO_TEXT",
+            "표시되는 본문이 없습니다. 빈 문서, 이미지 전용 문서 또는 접근 제한 여부를 확인하세요.",
+        )
 
 
 def _idle(app, collection) -> bool:
@@ -101,18 +117,7 @@ def _session(path: Path, builder: Builder, formulas: bool, dispatch, layout_dir=
             doc = _open(collection, engine, path)
         report.advance("check")
         _check_document(doc, app, report)
-        report.advance("read")
-        if engine == "Word":
-            read_word(doc, builder)
-        elif engine == "Excel":
-            read_excel(doc, builder, formulas)
-        else:
-            read_powerpoint(doc, builder, layout_dir, language)
-        if not report.counts.get("characters"):
-            raise Stop(
-                "NO_TEXT",
-                "표시되는 본문이 없습니다. 빈 문서, 이미지 전용 문서 또는 접근 제한 여부를 확인하세요.",
-            )
+        _read_content(doc, builder, engine, formulas, layout_dir, language)
         read_complete = True
         report.advance("close")
     finally:

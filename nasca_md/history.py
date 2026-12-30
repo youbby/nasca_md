@@ -81,6 +81,8 @@ def _legacy(folder: Path, docs: Sequence[Document]):
             for file in directory.iterdir():
                 if file.suffix.lower() != ".md" or not _usable(folder, file):
                     continue
+                if _usable(folder, folder / "output" / "raw" / parent / file.name):
+                    continue  # A current raw/final pair is not a pre-history conversion.
                 modified = file.stat().st_mtime_ns
                 candidates = [(file.stem.casefold(), 1)]
                 original, sequence = files.split_number(file)
@@ -96,7 +98,7 @@ def _legacy(folder: Path, docs: Sequence[Document]):
                 yield doc, number, modified >= doc.modified
 
 
-def _store(folder: Path, entries, *, initial=False) -> None:
+def _store(folder: Path, entries, *, initial=False, replaced: bytes | None = None) -> None:
     database = _database(folder)
     database.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(database, timeout=2)) as db, db:
@@ -110,6 +112,12 @@ def _store(folder: Path, entries, *, initial=False) -> None:
                 db.execute(f"ALTER TABLE results ADD COLUMN {name} {kind}")
         db.execute("CREATE INDEX IF NOT EXISTS raw_paths ON results(raw_key)")
         db.execute("CREATE INDEX IF NOT EXISTS final_paths ON results(final_key)")
+        if replaced:
+            # An open document took this name. Its source must never become a folder record.
+            db.execute(
+                "DELETE FROM results WHERE raw_key=? OR (final_key=? AND organized IS NULL)", (replaced, replaced)
+            )
+            db.execute("UPDATE results SET organized=0, final_key=NULL WHERE final_key=?", (replaced,))
         if not initial:
             # A verified replacement cannot still represent a different Office document.
             for source, *_, raw_key, final_key in entries:
@@ -143,6 +151,16 @@ def begin_tracking(folder: Path) -> None:
             _store(folder, [])
     except (OSError, sqlite3.Error):
         pass  # remember() will report a write failure without discarding a verified Markdown.
+
+
+def release_output(folder: Path, path: Path) -> bool:
+    """Disconnect an output from its previous local owner after a verified write."""
+    try:
+        if _database(folder).exists():
+            _store(folder, [], replaced=_key(path.relative_to(folder)))
+    except (OSError, sqlite3.Error):
+        return False
+    return True
 
 
 def remember(

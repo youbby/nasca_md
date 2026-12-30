@@ -17,7 +17,7 @@ from nasca_md.md_view import (
     read_source,
     table_lines,
 )
-from nasca_md.model import Report, Result, Stop
+from nasca_md.model import OpenDocument, Report, Result, Stop
 
 
 class OutputNavigationTests(unittest.TestCase):
@@ -189,11 +189,12 @@ class ViewerTabTests(unittest.TestCase):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             self.root.update()
-            if not self.panel.busy and not self.viewer.jobs:
+            if not self.panel.busy and not self.app.open_panel.busy and not self.viewer.jobs:
                 break
             time.sleep(0.01)
         self.assertFalse(self.errors)
         self.assertFalse(self.panel.busy)
+        self.assertFalse(self.app.open_panel.busy)
         self.assertFalse(self.viewer.jobs)
 
     def visit(self, folder):
@@ -203,6 +204,105 @@ class ViewerTabTests(unittest.TestCase):
         self.app.modes.select(self.viewer)
         self.wait_idle()
         self.assertEqual(self.viewer.output, folder / "output")
+
+    def test_running_documents_tab_probe_selection_save_and_refresh(self):
+        panel = self.app.open_panel
+        first = OpenDocument("검토.docx", "one", False, False)
+        second = OpenDocument("발표.pptx", "two", True, True)
+        listing = self.enterContext(patch("nasca_md.open_gui.list_open_documents", return_value=([first, second], [])))
+        self.wait_idle()
+        listing.assert_not_called()
+        self.assertEqual(self.app.modes.tab(panel, "text"), "열린 문서")
+        self.app.modes.select(panel)
+        self.wait_idle()
+        listing.assert_called_once()
+        self.assertIn("미저장", panel.tree.set("0", "name"))
+        self.assertIn("읽기 전용", panel.tree.set("1", "size"))
+        self.assertFalse(panel.selected)
+        self.assertFalse(panel.history_btn.winfo_manager())
+        panel.tree.focus("0")
+        panel._space()
+        self.assertEqual(panel.selected, {first})
+        self.assertTrue(panel.convert_btn.instate(["disabled"]))
+        with patch("nasca_md.open_gui.filedialog.askdirectory", return_value=str(self.base)):
+            panel.browse_btn.invoke()
+        self.assertEqual(self.viewer.output, self.base / "output")
+        probe = Report("probe", ok=True, counts={"characters": 82})
+        with patch("nasca_md.open_gui.analyze", return_value=Result(probe)) as check:
+            panel.probe_btn.invoke()
+            self.assertEqual(self.app.modes.tab(self.viewer, "state"), "disabled")
+            self.wait_idle()
+        check.assert_called_once_with(first, mode="probe")
+        self.assertFalse(self.viewer.output.exists())
+        self.assertEqual(panel.tree.set("0", "stage"), "조회 성공")
+        self.assertIn("82자", panel.tree.set("0", "detail"))
+        panel.llm_check.invoke()
+        panel.confirm.invoke()
+        result = Result(Report("convert", ok=True), "# 열린 검토 문서\n")
+        with patch("nasca_md.batch.analyze", return_value=result) as read:
+            panel.convert_btn.invoke()
+            self.wait_idle()
+        read.assert_called_once()
+        self.assertEqual(read.call_args.args[0], first)
+        self.assertFalse(panel.approved.get())
+        path = self.base / "output/raw/검토.md"
+        self.assertEqual(list(self.viewer.output.rglob("*.md")), [path])
+        self.assertFalse(panel.history.records)
+        panel.on_view(panel._target(first))
+        self.wait_idle()
+        self.assertTrue(self.app._viewing())
+        self.assertEqual(self.viewer.path, path)
+        self.assertIn("열린 검토 문서", self.viewer.source)
+        self.app.modes.select(panel)
+        self.wait_idle()
+        self.assertEqual(panel.selected, {first})
+        panel.confirm.invoke()
+        listing.return_value = ([], ["보호된 보기"])
+        self.app._refresh_list()
+        self.wait_idle()
+        self.assertFalse(panel.selected or panel.outcomes or panel.docs or panel.approved.get())
+        self.assertIn("보호된 보기", panel.status.get())
+        self.assertTrue(panel.probe_btn.instate(["disabled"]))
+
+    def test_open_document_overwrite_clears_stale_link_in_folder_tab(self):
+        folder = self.panel
+        opened = self.app.open_panel
+        (self.base / "기준.docx").touch()
+        folder.load_folder(self.base)
+        self.wait_idle()
+        folder.llm_check.invoke()
+        folder.all_btn.invoke()
+        folder.confirm.invoke()
+        with patch("nasca_md.batch.analyze", return_value=Result(Report("convert", ok=True), "first\n")):
+            folder.convert_btn.invoke()
+            self.wait_idle()
+        local = folder.docs[0]
+        path = folder._target(local)
+        self.assertEqual(path.read_text("utf-8"), "first\n")
+        folder.on_view(path)
+        self.wait_idle()
+        self.assertEqual(self.viewer.path, path)
+        source = OpenDocument("기준.pptx", "key", False, True)
+        with patch("nasca_md.open_gui.list_open_documents", return_value=([source], [])):
+            self.app._open(opened)
+            self.wait_idle()
+        with patch("nasca_md.open_gui.filedialog.askdirectory", return_value=str(self.base)):
+            opened.browse_btn.invoke()
+        opened.llm_check.invoke()
+        opened.all_btn.invoke()
+        opened.confirm.invoke()
+        with (
+            patch(self.dialog_wait, side_effect=lambda dialog: dialog.overwrite.invoke()) as question,
+            patch("nasca_md.batch.analyze", return_value=Result(Report("convert", ok=True), "second\n")),
+        ):
+            opened.convert_btn.invoke()
+            self.wait_idle()
+        question.assert_called_once()
+        self.assertEqual(path.read_text("utf-8"), "second\n")
+        self.assertEqual(opened._target(source), path)
+        self.assertIsNone(folder._target(local))
+        self.assertFalse(folder.history.records)
+        self.assertFalse(self.viewer.source)
 
     def test_follow_output_search_and_change_input_without_writing(self):
         view = self.viewer
